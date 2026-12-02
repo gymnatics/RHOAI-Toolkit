@@ -1,0 +1,17 @@
+# Adapted from hultzj/rhoai-3day-field-workshop (Apache-2.0); modified.
+# Render: envsubst '${NAMESPACE}' < resourceclaimtemplate-impossible.yaml.tmpl | oc apply -f -
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: impossible
+  namespace: ${NAMESPACE}
+spec:
+  spec:
+    devices:
+      requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu.nvidia.com
+          selectors:
+          - cel:
+              expression: "device.attributes['gpu.nvidia.com'].productName == 'NVIDIA DOES-NOT-EXIST'"

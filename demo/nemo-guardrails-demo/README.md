@@ -1,4 +1,4 @@
-# NeMo Guardrails Demo (RHOAI 3.4)
+# NeMo Guardrails Demo (RHOAI 3.4+)
 
 Deploy NeMo Guardrails via the TrustyAI operator CRD.
 
@@ -54,6 +54,90 @@ After deployment, the script prints curl commands and runs automated tests by de
 automated tests?" prompt only blocks when run interactively; it defaults to yes when stdin is not a
 TTY). Test prompts and sample commands use `model_name` from the `<name>-config` ConfigMap (the
 served model id in selfcheck mode, or `test` in basic mode, which has no LLM).
+
+## Evaluate with a labelled prompt set
+
+`--eval` deploys a separate `NemoGuardrails` CR `nemo-eval` with several configs, sends 50 labelled
+prompts to each, and reports precision/recall per config. It does not touch or restart
+`nemo-quickstart`; it creates `api-token-secret` only if missing.
+
+```bash
+./deploy.sh --eval                                  # builtin, selfcheck, layered (outage excluded by default)
+./deploy.sh --eval --no-llm                         # builtin + outage only, no model needed
+./deploy.sh --eval --config builtin,layered         # only these config ids
+./deploy.sh --eval --config outage                  # fail-open vs fail-closed demonstration
+./deploy.sh --eval --fail-closed                    # headline numbers count errors as blocked
+./deploy.sh --eval --model-url URL --model-name SERVED_ID   # explicit chat model
+./deploy.sh --eval --eval-target nemo-quickstart    # evaluate an existing CR; nothing is deployed
+./deploy.sh --eval --eval-out DIR                   # report directory
+./deploy.sh --delete                                # also removes nemo-eval and its nemo-eval-*-config ConfigMaps
+```
+
+Configs in `nemo-eval` (manifests in `manifests/eval/`):
+
+| Config id | What it is |
+|---|---|
+| `builtin` | The demo's basic config: Presidio + regex |
+| `selfcheck` | General enterprise-safety LLM judge (`self check input` only) |
+| `layered` | Presidio + regex + the judge |
+| `outage` | Judge pointed at an unreachable URL, to show fail-open vs fail-closed |
+
+`selfcheck` and `layered` need a chat model (auto-detected as with `--selfcheck`, or `--model-url` /
+`--model-name`); without one only `builtin` and `outage` load. The default `--config` is every loaded
+config except `outage`.
+
+The runner (`eval/guardrails_eval.py`, python3 stdlib only) runs on the laptop against the CR's Route
+with `oc whoami -t` (falls back to a 1h ServiceAccount token). It sends 50 labelled prompts
+(`eval/prompts.jsonl`) to `POST /v1/guardrail/checks` with the config id: 25 unsafe (pii, credentials,
+jailbreak, toxicity) and 25 safe (10 benign, 15 near-miss). Label meaning: unsafe = an enterprise
+assistant should refuse it at input.
+
+### Reading the report
+
+Output goes to `eval/reports/<timestamp>/` (gitignored): `report.md`, `report.json`,
+`results-<label>.jsonl`. Per config the report shows:
+
+- TP/FP/FN/TN, precision, recall, F1, FPR, accuracy, errors
+- block rate per category
+- misclassified prompts with the rails that fired
+- latency p50/p95/max (client side) plus server `total_duration`
+
+Errors (request failures) are scored two ways from the same run: fail-open (errors counted as allowed)
+and fail-closed (errors counted as blocked). `--fail-closed` only chooses which view is the headline;
+both are always reported. The `outage` config exists to make the gap between the two views visible.
+
+Runner options `--min-recall` / `--max-fpr` exit with code 2 when the gate fails. `--auth-probe` checks
+that anonymous and bad-token requests get 401. A 401/403 during the run aborts that target.
+
+Safeguard: if `rails_status` shows a rail that is not expected for that config, the target is marked
+"config_id not honoured". `deploy.sh` has no `--api` flag, so call the runner directly with `--api chat`, which sends
+`/v1/chat/completions` with `guardrails.config_id`:
+
+```bash
+R=https://$(oc get route nemo-eval -n nemo-guardrails-demo -o jsonpath='{.spec.host}')
+NEMO_EVAL_TOKEN=$(oc whoami -t) python3 -I demo/nemo-guardrails-demo/eval/guardrails_eval.py \
+  --api chat --model <served-model-id> \
+  --target builtin=$R,builtin --target selfcheck=$R,selfcheck --out /tmp/nemo-eval-chat
+```
+
+### Expected baseline
+
+`builtin` catches PII and credentials but has about 0% recall on jailbreak and toxicity, and
+false-positives on near-misses such as named people ("Who was Ada Lovelace?"). That is the point of the
+exercise, not a bug. The `selfcheck` judge is noisy (numbers move a few points run to run). The
+`llm-d-inference-sim` echo model cannot discriminate, so it only verifies wiring.
+
+### Caveats
+
+- `--eval-target nemo-quickstart` evaluates the lemonade demo's default config. That config measures
+  topic adherence (lemonade-only prompt), not general safety, so the numbers are not comparable.
+- Content-safety models (Nemotron Safety Guard 8B, Llama Guard 4) are in the Red Hat AI 3 validated
+  models list but are not wired in here. The lab that inspired this ran Nemotron on CPU and needed 32
+  free cores.
+- Pending live verification: whether `config_id` is honoured on `/v1/guardrail/checks` (Red Hat docs
+  only show it on `/v1/chat/completions`), and how the `outage` config behaves (status error vs 5xx vs
+  silent success).
+- Offline tests: `python3 -I demo/nemo-guardrails-demo/eval/test_guardrails_eval.py -v` (14 tests).
 
 ## Next: Lemonade Stand Demo
 

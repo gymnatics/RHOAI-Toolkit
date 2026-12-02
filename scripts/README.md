@@ -41,7 +41,7 @@ Every script in `scripts/`, categorized by function. For each: filename, one-lin
 | `deploy-qwen3-4b-with-tools.sh` | Deploy Qwen3-4B with tool calling enabled via YAML (hermes parser) | `<namespace>` (positional) |
 | `deploy-simulator-model.sh` | **Deprecated** wrapper → forwards to `deploy-maas-model.sh --model simulator` | `-n <namespace>`, `--delete` |
 | `deploy-nim.sh` | Full NVIDIA NIM platform setup + model deployment (NGC creds, dashboard, monitoring) | `-n <namespace>`, `--ngc-key <key>`, `--model <preset>`, `--gpu-count <N>`, `--skip-platform`, `--deploy-grafana`, `--delete` |
-| `deploy-nemo-guardrails.sh` | Thin wrapper → `demo/nemo-guardrails-demo/deploy.sh` | `[namespace]`, `--selfcheck`, `--delete` |
+| `deploy-nemo-guardrails.sh` | Thin wrapper → `demo/nemo-guardrails-demo/deploy.sh` | `[namespace]`, `--selfcheck`, `--model-url`, `--model-name`, `--delete`, `--eval` (labelled evaluation on CR `nemo-eval`), `--config ID[,ID]`, `--fail-closed`, `--eval-target NAME`, `--eval-out DIR`, `--no-llm` |
 | `deploy-guardrails.sh` | Deploy TrustyAI Guardrails Orchestrator (PII detection, safety filters) | `[namespace]` (positional, interactive) |
 | `deploy-university-safeguard-demo.sh` | Thin wrapper → `demo/university-safeguard-demo/deploy.sh` | `-n <namespace>`, `--delete` |
 | `manage-model-catalog.sh` | Add/remove/list/rename entries in the RHOAI Model Catalog | `list`, `add`, `remove`, `rename`, `add-from-registry`, `apply` (or interactive menu) |
@@ -50,7 +50,7 @@ Every script in `scripts/`, categorized by function. For each: filename, one-lin
 
 | Script | Purpose | Key Flags |
 |--------|---------|-----------|
-| `create-gpu-machineset.sh` | Create a GPU MachineSet on AWS (g6e, p5, spot instances) | `--instance-type <type>`, `--spot`, `--spot-max-price <price>`, `--az <zone>`, `--replicas <N>`, `--volume-size <GB>`, `--apply` |
+| `create-gpu-machineset.sh` | Create a GPU MachineSet on AWS (g6e, p5, spot instances) | `--instance-type <type>`, `--spot`, `--spot-max-price <price>`, `--az <zone>`, `--replicas <N>`, `--volume-size <GB>`, `--dra` (dedicated DRA GPU node: MachineSet `*-gpu-dra-*`, label + taint `rhoai-toolkit.io/gpu-stack=dra`, skips ClusterPolicy auto-create; name lacks "gpu-worker" so the node-scheduler CronJob skips it and billing continues until scaled down; see `demo/dra-gpu-demo`), `--apply` |
 | `manage-gpu-nodes.sh` | AWS EC2 stop/start GPU instances directly (preserves node identity, EBS, drivers) | `status\|stop\|start`, `--machineset <name>`, `--no-wait`, `--timeout <s>` |
 | `create-hardware-profile.sh` | Create GPU HardwareProfile in a namespace (interactive — Kueue or Node scheduling) | `[namespace]` (positional, interactive) |
 | `create-hardware-profile-in-namespace.sh` | Create GPU hardware profile from template in a specified namespace | `[namespace]` (positional) |

@@ -23,7 +23,9 @@ Paths are repo-relative. "Soft" = the script continues on failure (`|| true`).
   probe kind. HTTP only through the app's Route, no cluster changes. Kinds: `openwebui` (signs in with
   empty credentials, `WEBUI_AUTH=False`, and requires `/api/models` to list at least one model other than
   `arena-model`); `nemo` (POST `/v1/guardrail/checks` with a PII prompt using `oc whoami -t`; PASS only if
-  `blocked`; uses the configured `model_name` in selfcheck mode); `lemonade-chat` (POST `/api/chat`; FAIL
+  `blocked`; uses the configured `model_name` in selfcheck mode); `nemo-auth` (anonymous POST to
+  `/v1/guardrail/checks`: PASS on 401, FAIL on 2xx = route accepts unauthenticated callers, check the
+  `security.opendatahub.io/enable-auth` annotation, WARN otherwise; sends no credentials and no real prompt); `lemonade-chat` (POST `/api/chat`; FAIL
   on an error event such as "Backend error (401)" or no text; WARN if the reply contains `<think>`).
 
 ## Demos
@@ -33,6 +35,7 @@ Paths are repo-relative. "Soft" = the script continues on failure (`|| true`).
 | maas-ratelimit-demo | `deploy.sh -n` | maas-ratelimit-demo | RHOAI 3.4+, MaaS, an LLMISVC | Notebook `rate-limit-testing` | none |
 | open-webui-demo | `deploy.sh -n --model-url --delete` | open-webui | a chat model (auto-detected if `--model-url` omitted) | Deploy/Route `open-webui`, probe `openwebui` (lists a non-`arena-model` model) | none (probes the 3.3-only `inference-gateway` host first) |
 | nemo-guardrails-demo | `deploy.sh -n --name --selfcheck --model-url --model-name --delete` | nemo-guardrails-demo | TrustyAI (NemoGuardrails CRD); selfcheck auto-detects a chat model if `--model-url`/`--model-name` omitted | NemoGuardrails `nemo-quickstart` phase Ready, Route, Secret `api-token-secret`, probe `nemo` (PII prompt blocked) | `test_nemo_guardrails` (`lib/functions/nemo-guardrails.sh:136`), runs by default when stdin is not a TTY, warns only |
+| nemo-guardrails-eval | `nemo-guardrails-demo/deploy.sh --eval [--config --fail-closed --eval-target --eval-out --no-llm]` | nemo-guardrails-demo | TrustyAI (NemoGuardrails CRD); optional chat model for the selfcheck/layered configs | NemoGuardrails `nemo-eval` phase Ready, Route `nemo-eval`, probe `nemo-auth` (anonymous POST gets 401); skipped until `--eval` has been run | `eval/guardrails_eval.py --auth-probe` (labelled prompts, reports in `eval/reports/`) |
 | lemonade-stand-demo | `deploy.sh` (env vars) / `deploy.sh --delete` | nemo-guardrails-demo | nemo-guardrails-demo route, deployed with `--selfcheck` (an LLM configured) | Deploy/Route `lemonade-stand` `/health`, probe `lemonade-chat` (chat answers, no `<think>`) | rollout 120s |
 | university-safeguard-demo | `deploy.sh -n --model-url --model-name --model-api-key` | acme-university-demo | API key for external model (defaults to a workshop MaaS URL) | NemoGuardrails `university-safeguard`, ISVC `hap-detector` | `test_university_safeguard`, prompt-gated |
 | lemonade-trustyai-demo | `deploy.sh -n ...` (helm) | lemonade-trustyai-demo | helm, 1 GPU, TrustyAI | ISVCs `llama-32`, `guardrails-detector-ibm-hap`, `prompt-injection-detector` | soft rollouts. FMS Orchestrator deprecated in 3.5 |
@@ -45,6 +48,7 @@ Paths are repo-relative. "Soft" = the script continues on failure (`|| true`).
 | lightspeed-demo | `deploy.sh deploy` | lightspeed-demo, `0-test` | Lightspeed operator, `oc-mcp-server` in `0-test` | OLSConfig `cluster` overallStatus Ready | waits OLSConfig |
 | n8n-demo | `deploy.sh -n` | n8n | — | Deploy/Route `n8n` | soft. Redeploy rotates the encryption key |
 | nim-demo | `deploy.sh -n --ngc-key --model` | nim-demo | GPU, NGC key | any ISVC Ready | ISVC wait 900s |
+| dra-gpu-demo | `deploy.sh -n --setup-stack --exercises --with-model` | dra-gpu-demo | dedicated cluster (GPUCluster, no ClusterPolicy), DRA node | namespace exists; ISVC granite-dra Ready (only after `--with-model`) | ISVC wait 900s; DRA is undocumented for RHOAI 3.5 |
 | marketing-assistant-demo | `deploy.sh` (upstream) | marketing-assistant | 3x L40S | all Deployments ready | none |
 | agentic-platform-demo | `deploy/deploy-all.sh` (edit `env.sh` CLUSTER_DOMAIN) | team1, keycloak, dify, ... | MaaS model, MLflow | `loan-agent` Deploy/Route, ISVC `hap-detector`, `dify-api` | none |
 | feast-demo / banking-demo | menu `deploy_banking_demo` (`lib/functions/feast.sh:67`) | current project (set `FEAST_NS`) | DSC feastoperator | FeatureStore `banking` + 3 visibility rules, Notebook `feature-store` | service checks |

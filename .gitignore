@@ -101,3 +101,6 @@ docs/TODO-e2e-install-test.md
 # graphify knowledge graph (local, regenerable)
 graphify-out/
 .graphifyignore
+
+# NeMo Guardrails eval reports (generated)
+demo/nemo-guardrails-demo/eval/reports/

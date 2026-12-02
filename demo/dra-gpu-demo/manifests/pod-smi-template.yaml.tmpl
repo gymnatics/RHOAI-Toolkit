@@ -1,0 +1,39 @@
+# Adapted from hultzj/rhoai-3day-field-workshop (Apache-2.0); modified.
+# Render: envsubst '${POD_NAME} ${NAMESPACE} ${CLAIM_NAME}' < pod-smi-template.yaml.tmpl | oc apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${POD_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: dra-gpu-demo
+spec:
+  restartPolicy: Never
+  nodeSelector:
+    rhoai-toolkit.io/gpu-stack: dra
+  tolerations:
+  - key: nvidia.com/gpu
+    operator: Exists
+    effect: NoSchedule
+  - key: rhoai-toolkit.io/gpu-stack
+    operator: Equal
+    value: dra
+    effect: NoSchedule
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  resourceClaims:
+  - name: gpu
+    resourceClaimTemplateName: ${CLAIM_NAME}
+  containers:
+  - name: smi
+    image: nvcr.io/nvidia/cuda:12.9.1-base-ubi9@sha256:7fb9c7fbf0091231c63ba9f15c5e2176c36ee0904c5478c5a46426a591d7add1
+    command: ["bash", "-c", "nvidia-smi -L; sleep 3600"]
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: [ALL]
+    resources:
+      claims:
+      - name: gpu

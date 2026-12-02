@@ -24,7 +24,7 @@ Conventions:
 |---|---|---|---|---|---|---|---|---|
 | 1 | maas-ratelimit | **core** | MaaS model | `./demo/maas-ratelimit-demo/deploy.sh` | Pods Ready in `maas-ratelimit-demo`; workbench Notebook Ready | Create a key, send calls past the subscription token limit, expect HTTP **429**. Run the demo notebook headless with `jupyter nbconvert --execute` **[refine]** | Workbench SA can read the injected env secret | `./demo/maas-ratelimit-demo/deploy.sh --delete` |
 | 2 | open-webui | **core** | Any LLM endpoint | `./demo/open-webui-demo/deploy.sh` | `deployment/open-webui` Available | `curl -sk https://$(R open-webui open-webui)` returns HTTP 200; the model list includes the detected model **[refine]** | -- | `./demo/open-webui-demo/deploy.sh --delete` |
-| 3 | nemo-guardrails | **core** | LLM endpoint | `./demo/nemo-guardrails-demo/deploy.sh` | NemoGuardrails CR / pods Ready | A PII prompt (email/name) is **blocked or masked**; a benign prompt passes | -- | `./demo/nemo-guardrails-demo/deploy.sh --delete` |
+| 3 | nemo-guardrails | **core** | LLM endpoint | `./demo/nemo-guardrails-demo/deploy.sh` | NemoGuardrails CR / pods Ready | A PII prompt (email/name) is **blocked or masked**; a benign prompt passes. Eval: `./demo/nemo-guardrails-demo/deploy.sh --eval --no-llm --config builtin` -- auth probe 401 PASS, errors=0 | -- | `./demo/nemo-guardrails-demo/deploy.sh --delete` |
 | 4 | lemonade-stand | | nemo-guardrails (#3) | `./demo/lemonade-stand-demo/deploy.sh` | `deployment/lemonade-stand` Available | `https://$(R lemonade-stand nemo-guardrails-demo)` returns 200; an off-topic prompt is refused **[refine]** | -- | Delete the `lemonade-stand` resources in `nemo-guardrails-demo` (no `--delete` flag) |
 | 5 | university-safeguard | | LLM endpoint | `./demo/university-safeguard-demo/deploy.sh` | `inferenceservice/hap-detector` Ready; pods Ready in `acme-university-demo` | PII, HAP and regex prompts are each blocked | -- | `./demo/university-safeguard-demo/deploy.sh --delete` |
 | 6 | lemonade-trustyai | | 1 GPU | `./demo/lemonade-trustyai-demo/deploy.sh` | `guardrails-orchestrator`, `lemonade-stand`, `shiny-dashboard` Available | The app returns 200; a detector flags a test prompt. Note: FMS Orchestrator is **deprecated in 3.5** | -- | `./demo/lemonade-trustyai-demo/deploy.sh --delete` |
@@ -42,12 +42,14 @@ Conventions:
 | 18 | nim | | NGC key; 1× L40S/T4 | `./demo/nim-demo/deploy.sh --ngc-key $NGC_API_KEY` | NIM InferenceService Ready | A `/v1/chat/completions` call returns 200 | -- | `./demo/nim-demo/deploy.sh --delete` |
 | 19 | agentic-platform | | 1× A10G; Keycloak, Kagenti (DP) | `./demo/agentic-platform-demo/deploy/deploy-all.sh` | Pods Ready in `team1`, `keycloak`, `kagenti-system` | The loan agent completes one request through the MCP gateway **[refine]** | Keycloak client + agent SA | Per the demo README |
 | 20 | marketing-assistant | | **3× L40S** | `./demo/marketing-assistant-demo/deploy.sh` | Per the upstream repo | Per the upstream repo | -- | `./demo/marketing-assistant-demo/deploy.sh --delete` |
+| 21 | dra-gpu | | Dedicated cluster only (no ClusterPolicy); DRA node via `./scripts/create-gpu-machineset.sh --dra --apply`; GPU Operator channel v26.7 | `./demo/dra-gpu-demo/deploy.sh --install-operator --setup-stack --exercises` | `--setup-stack` completes (GPUCluster + NVIDIADriver ready) | Exercises produce their expected outputs; `.claude/skills/toolkit-ops/checks/check-infra.sh` `infra gpu-dra` PASS | -- | `./demo/dra-gpu-demo/deploy.sh --delete` (`--purge`, `--delete-stack` for full teardown) |
 
 **Not run on RHOAI 3.4+:** `maas-demo` (3.3 tier-based MaaS only). Record it as `N/A (3.3-only)`.
 
 ## 2. Skip rules
-- No GPU node: skip 6, 12, 18, 19 and 20, plus the GPU-model parts of 0. Use `--model simulator` for MaaS.
+- No GPU node: skip 6, 12, 18, 19, 20 and 21, plus the GPU-model parts of 0. Use `--model simulator` for MaaS.
 - No `NGC_API_KEY`: skip 18. Fewer than 3 GPUs: skip 20.
+- Any `ClusterPolicy` on the cluster (the normal toolkit GPU path): skip 21. It needs a dedicated cluster (TRK-020).
 - External-provider demos need API keys in the environment. Skip them if the keys are absent and never prompt for keys inline.
 
 ## 3. Maintaining this matrix

@@ -20,7 +20,9 @@ for a in "$@"; do case "$a" in http://*|https://*) url="$a" ;; esac; done
 case "$url" in
   *open-webui.ok.test/api/v1/auths/signin) echo '{"token":"t"}'; exit 0 ;;
   *open-webui.ok.test/api/models) echo '{"data":[{"id":"qwen3-8b"},{"id":"arena-model"}]}'; exit 0 ;;
-  *nemo.ok.test/v1/guardrail/checks) echo '{"status":"blocked"}'; exit 0 ;;
+  *nemo*.ok.test/v1/guardrail/checks)  # auth proxy: 401 without an Authorization header
+    if ! printf '%s\n' "$@" | grep -q '^Authorization'; then echo -n 401; exit 0; fi
+    echo '{"status":"blocked"}'; exit 0 ;;
   *lemonade.ok.test/api/chat) printf 'data: {"type": "error", "message": "Backend error (401)"}\n\n'; exit 0 ;;
 esac
 case "$url" in
@@ -54,6 +56,7 @@ expect "$WORK/infra.tsv" infra ocp-version PASS
 expect "$WORK/infra.tsv" infra capacity PASS
 expect "$WORK/infra.tsv" infra gpu-allocatable PASS
 expect "$WORK/infra.tsv" infra gpu-taint PASS
+expect "$WORK/infra.tsv" infra gpu-dra PASS
 expect "$WORK/infra.tsv" infra default-storageclass PASS
 expect "$WORK/infra.tsv" infra ocp-mcp-lco INFO
 expect "$WORK/infra.tsv" infra user-workload-monitoring PASS
@@ -86,6 +89,8 @@ run maas check-maas.sh --no-diagnose
 expect "$WORK/maas.tsv" maas enabled PASS
 expect "$WORK/maas.tsv" maas AIGatewayReady PASS
 expect "$WORK/maas.tsv" maas maas-api PASS
+expect "$WORK/maas.tsv" maas kuadrant PASS
+expect "$WORK/maas.tsv" maas authorino-tls PASS
 expect "$WORK/maas.tsv" maas db-config PASS
 expect "$WORK/maas.tsv" maas tenant PASS
 expect "$WORK/maas.tsv" maas gateway PASS
@@ -118,6 +123,7 @@ expect "$WORK/demos.tsv" demo:open-webui-demo deploy:open-webui PASS
 expect "$WORK/demos.tsv" demo:open-webui-demo route:open-webui PASS
 expect "$WORK/demos.tsv" demo:open-webui-demo probe:open-webui PASS
 expect "$WORK/demos.tsv" demo:nemo-guardrails-demo probe:nemo-quickstart PASS
+expect "$WORK/demos.tsv" demo:nemo-guardrails-eval probe:nemo-eval PASS
 expect "$WORK/demos.tsv" demo:lemonade-stand-demo probe:lemonade-stand FAIL
 grep -q 'chat error: Backend error (401)' "$WORK/demos.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: lemonade 401 not reported"; }
 expect "$WORK/demos.tsv" demo:n8n-demo deployed SKIP

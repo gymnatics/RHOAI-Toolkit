@@ -206,15 +206,27 @@ fi
 # Issue 7: WASM Auth Timeout Under Load (RHOAIENG-71638)
 ################################################################################
 print_step "[7/11] WASM auth timeout..."
-timeout_val=$(oc get subscription rhcl-operator -n openshift-operators -o jsonpath='{.spec.config.env[?(@.name=="AUTH_SERVICE_TIMEOUT")].value}' 2>/dev/null)
-if [ -z "$timeout_val" ]; then
-    record "wasm-auth-timeout" "FAIL" "Medium" "AUTH_SERVICE_TIMEOUT not set (using risky 200ms default) -- causes HTTP 500/503 under concurrent load"
+# setup-maas.sh installs RHCL in openshift-operators; RHDP/field-source installs use
+# redhat-connectivity-link-operator. Find the Subscription wherever it is.
+rhcl_sub_ns=$(oc get subscriptions.operators.coreos.com -A -o jsonpath='{range .items[?(@.spec.name=="rhcl-operator")]}{.metadata.namespace}{"\n"}{end}' 2>/dev/null | head -1)
+rhcl_sub_name=$(oc get subscriptions.operators.coreos.com -A -o jsonpath='{range .items[?(@.spec.name=="rhcl-operator")]}{.metadata.name}{"\n"}{end}' 2>/dev/null | head -1)
+timeout_val=""
+[ -n "$rhcl_sub_ns" ] && timeout_val=$(oc get subscription "$rhcl_sub_name" -n "$rhcl_sub_ns" -o jsonpath='{.spec.config.env[?(@.name=="AUTH_SERVICE_TIMEOUT")].value}' 2>/dev/null)
+if [ -z "$rhcl_sub_ns" ]; then
+    record "wasm-auth-timeout" "N/A" "-" "rhcl-operator Subscription not found"
+elif [ -z "$timeout_val" ]; then
+    record "wasm-auth-timeout" "FAIL" "Medium" "AUTH_SERVICE_TIMEOUT not set on $rhcl_sub_ns/$rhcl_sub_name (using risky 200ms default) -- causes HTTP 500/503 under concurrent load"
     if [ "$FIX" = true ]; then
-        oc patch subscription rhcl-operator -n openshift-operators --type=merge \
-            -p '{"spec":{"config":{"env":[{"name":"AUTH_SERVICE_TIMEOUT","value":"2s"}]}}}' &>/dev/null
-        oc wait --for=jsonpath='{.status.state}'=AtLatestKnown subscription/rhcl-operator \
-            -n openshift-operators --timeout=120s &>/dev/null || true
-        print_fixed "AUTH_SERVICE_TIMEOUT=2s set on rhcl-operator subscription"
+        # Keep any existing env entries: a merge patch would replace the whole list
+        existing_env=$(oc get subscription "$rhcl_sub_name" -n "$rhcl_sub_ns" -o json 2>/dev/null | jq -c '[.spec.config.env // [] | .[] | select(.name != "AUTH_SERVICE_TIMEOUT")] + [{"name":"AUTH_SERVICE_TIMEOUT","value":"2s"}]')
+        if [ -n "$existing_env" ] && oc patch subscription "$rhcl_sub_name" -n "$rhcl_sub_ns" --type=merge \
+            -p "{\"spec\":{\"config\":{\"env\":$existing_env}}}" &>/dev/null; then
+            oc wait --for=jsonpath='{.status.state}'=AtLatestKnown "subscription/$rhcl_sub_name" \
+                -n "$rhcl_sub_ns" --timeout=120s &>/dev/null || true
+            print_fixed "AUTH_SERVICE_TIMEOUT=2s set on $rhcl_sub_ns/$rhcl_sub_name subscription"
+        else
+            [ "$JSON" = false ] && echo -e "${RED}  ✗ FIX FAILED: could not patch $rhcl_sub_ns/$rhcl_sub_name subscription${NC}"
+        fi
     fi
 else
     record "wasm-auth-timeout" "PASS" "-" "AUTH_SERVICE_TIMEOUT=$timeout_val"

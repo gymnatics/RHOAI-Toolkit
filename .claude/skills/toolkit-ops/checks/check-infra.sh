@@ -120,7 +120,7 @@ fi
 
 # --- GPU ----------------------------------------------------------------------
 gpu_nodes="$(echo "$nodes_json" | jq -r '[.items[] | select((.status.allocatable["nvidia.com/gpu"] // "0") != "0") | "\(.metadata.name)=\(.status.allocatable["nvidia.com/gpu"])"] | join(",")')"
-gpu_labelled="$(echo "$nodes_json" | jq -r '[.items[] | select(.metadata.labels["nvidia.com/gpu.present"]=="true" or .metadata.labels["feature.node.kubernetes.io/pci-10de.present"]=="true") | .metadata.name] | length')"
+gpu_labelled="$(echo "$nodes_json" | jq -r '[.items[] | select(.metadata.labels["nvidia.com/gpu.present"]=="true" or .metadata.labels["feature.node.kubernetes.io/pci-10de.present"]=="true") | select(.metadata.labels["rhoai-toolkit.io/gpu-stack"]!="dra") | .metadata.name] | length')"
 gpu_ms="$(kjq '[.items[] | select(.metadata.name|test("gpu")) | "\(.metadata.name)=\(.status.readyReplicas // 0)/\(.spec.replicas)"] | join(",")' machinesets -n openshift-machine-api)"
 if [ -n "$gpu_nodes" ]; then
     record infra gpu-allocatable PASS "GPU allocatable: $gpu_nodes"
@@ -138,6 +138,26 @@ if [ -n "$gpu_nodes" ]; then
         record infra gpu-taint INFO "GPU nodes without nvidia.com/gpu taint: $untainted (non-GPU pods may land on GPU nodes)"
     else
         record infra gpu-taint PASS "GPU nodes tainted nvidia.com/gpu (HardwareProfiles must tolerate it)"
+    fi
+fi
+
+# --- GPU DRA nodes (demo/dra-gpu-demo; GPUCluster stack, no nvidia.com/gpu allocatable) ----------
+dra_nodes="$(echo "$nodes_json" | jq -r '[.items[] | select(.metadata.labels["rhoai-toolkit.io/gpu-stack"]=="dra") | .metadata.name] | join(",")')"
+if [ -n "$dra_nodes" ]; then
+    slices_json="$(k get resourceslices.resource.k8s.io -o json)"
+    dra_missing="$(for n in ${dra_nodes//,/ }; do
+        echo "$slices_json" | jq -e --arg n "$n" '[.items[]? | select(.spec.driver=="gpu.nvidia.com" and .spec.nodeName==$n)] | length > 0' >/dev/null 2>&1 || printf '%s,' "$n"
+    done)"
+    cp_count="$(kjq '.items | length' clusterpolicies.nvidia.com)"
+    gc_count="$(kjq '.items | length' gpuclusters.nvidia.com)"
+    if [ "${cp_count:-0}" -gt 0 ] && [ "${gc_count:-0}" -gt 0 ]; then
+        record infra gpu-dra FAIL "ClusterPolicy and GPUCluster both exist (cannot coexist in GPU Operator 26.7.x)" \
+            "Use a dedicated cluster for DRA: oc get clusterpolicy,gpucluster; see demo/dra-gpu-demo/README.md"
+    elif [ -n "$dra_missing" ]; then
+        record infra gpu-dra FAIL "DRA node(s) without a gpu.nvidia.com ResourceSlice: ${dra_missing%,}" \
+            "oc get gpucluster,nvidiadriver; oc get pods -n nvidia-gpu-operator -o wide"
+    else
+        record infra gpu-dra PASS "DRA node(s) $dra_nodes publish gpu.nvidia.com ResourceSlices"
     fi
 fi
 

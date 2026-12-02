@@ -33,11 +33,24 @@ This folder contains demo scripts and applications for RHOAI.
 | `maas-demo/` | **MaaS Demo** - Interactive CLI and web demo for Model as a Service |
 | `open-webui-demo/` | **Open WebUI Demo** - Chat interface for multiple models |
 | `ai-governance-demo/` | **AI Governance Demo** (launcher) - clones the separate rhoai-ai-governance-demo repo and runs its setup: MaaS per-app access, quotas, chargeback, budget alerts, NeMo Guardrails PII/injection, MLflow audit trail |
+| `dra-gpu-demo/` | **DRA GPU Demo** - Dynamic Resource Allocation with the NVIDIA GPUCluster stack (standalone, dedicated cluster only; not in deploy-all/menus) |
 | `agentic-platform-demo/` | **Managed Agentic AI Platform** - Enterprise AI agent platform with Loan Processing Agent, KAgenti, MCP Gateway, OPA policies, Keycloak OIDC, Grafana dashboards, Dify, Tekton pipelines, Istio mesh |
 | `lib/` | Shared utilities (version detection) |
 | `setup-demo-model.sh` | Deploy a sample model with MaaS |
 | `test-maas-api.sh` | Test MaaS API endpoints |
 | `generate-maas-token.sh` | Generate MaaS API token |
+
+---
+
+## DRA GPU Demo
+
+Standalone demo of Dynamic Resource Allocation for NVIDIA GPUs (GPU Operator 26.7 `GPUCluster`, OpenShift 4.21+), plus an optional KServe model that claims a GPU via a ResourceClaim. It needs a dedicated cluster (GPUCluster and ClusterPolicy cannot coexist) and is not part of deploy-all or the menus. Consuming ResourceClaims from RHOAI 3.5 is not a documented procedure.
+
+```bash
+./demo/dra-gpu-demo/deploy.sh --help
+```
+
+See [dra-gpu-demo/README.md](dra-gpu-demo/README.md) and [../docs/guides/DRA-GPU-GUIDE.md](../docs/guides/DRA-GPU-GUIDE.md).
 
 ---
 

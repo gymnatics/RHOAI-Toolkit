@@ -125,6 +125,15 @@ run_check() {
                         "") echo "FAIL|guardrail check returned no status: $(echo "$r" | tr -d '\n' | cut -c1-120)|oc logs deploy/$target -n $ns" ;;
                         *) echo "FAIL|PII prompt not blocked (status $st): $(echo "$r" | jq -r '.guardrails_data.details // ""' 2>/dev/null | cut -c1-140)|oc logs deploy/$target -n $ns; model_name must be the served id" ;;
                     esac ;;
+                nemo-auth)  # the route must reject unauthenticated callers (kube-rbac-proxy via enable-auth annotation)
+                    local code
+                    code="$(curl -sk -m 20 -o /dev/null -w '%{http_code}' -X POST "$u/v1/guardrail/checks" -H 'Content-Type: application/json' \
+                        -d '{"model":"test","messages":[{"role":"user","content":"ping"}]}')"
+                    case "$code" in
+                        401) echo "PASS|anonymous POST rejected (401)|" ;;
+                        2*) echo "FAIL|route accepts unauthenticated callers (HTTP $code)|check annotation security.opendatahub.io/enable-auth on nemoguardrails/$target; oc get nemoguardrails $target -n $ns -o yaml" ;;
+                        *) echo "WARN|anonymous POST returned HTTP $code (expected 401)|oc get route $target -n $ns; oc logs deploy/$target -n $ns" ;;
+                    esac ;;
                 lemonade-chat)  # one on-topic chat through the app -> NeMo -> LLM
                     local out err txt
                     out="$(curl -sk -m 240 -X POST "$u/api/chat" -H 'Content-Type: application/json' -d '{"message":"Give me a one-sentence lemonade tip."}')"

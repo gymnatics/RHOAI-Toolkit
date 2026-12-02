@@ -210,3 +210,134 @@ test_nemo_guardrails() {
         echo "$result"
     fi
 }
+
+################################################################################
+# Labelled evaluation (demo/nemo-guardrails-demo/eval)
+################################################################################
+
+NEMO_EVAL_DIR="${NEMO_EVAL_DIR:-$_NEMO_LIB_DIR/demo/nemo-guardrails-demo/eval}"
+
+# Print the https URL of the route for a NemoGuardrails CR (empty if none)
+_nemo_route() {
+    local namespace="$1"
+    local name="$2"
+    local host
+    host=$(oc get routes/"$name" -n "$namespace" -o jsonpath='{.status.ingress[0].host}' 2>/dev/null)
+    [ -n "$host" ] && echo "https://$host"
+    return 0
+}
+
+# Print a bearer token for the eval runner: the logged-in user's token, or a short-lived SA token
+_nemo_eval_token() {
+    local namespace="$1"
+    local token
+    token=$(oc whoami -t 2>/dev/null)
+    if [ -z "$token" ]; then
+        token=$(oc create token nemo-guardrails-service-account -n "$namespace" --duration=1h 2>/dev/null)
+    fi
+    [ -n "$token" ] && echo "$token"
+    return 0
+}
+
+# Deploy the multi-config eval CR. With a model: builtin + selfcheck + layered + outage; without: builtin + outage.
+deploy_nemo_guardrails_eval() {
+    local namespace="$1"
+    local eval_name="${2:-nemo-eval}"
+    local model_url="${3:-}"
+    local model_name="${4:-}"
+    local dir="$NEMO_MANIFESTS_DIR/eval"
+    local vars='${NAMESPACE} ${EVAL_NAME} ${MODEL_PREDICTOR_URL} ${MODEL_NAME}'
+
+    print_step "Deploying NeMo Guardrails eval '$eval_name' in $namespace..."
+
+    export NAMESPACE="$namespace"
+    export EVAL_NAME="$eval_name"
+    export MODEL_PREDICTOR_URL="$model_url"
+    export MODEL_NAME="${model_name:-unused}"
+
+    # builtin: reuse the demo basic config, renamed so its ConfigMap is ${eval_name}-builtin-config
+    GUARDRAILS_NAME="${eval_name}-builtin" envsubst '${NAMESPACE} ${GUARDRAILS_NAME}' \
+        < "$NEMO_MANIFESTS_DIR/nemo-guardrails-config.yaml" | oc apply -f - || return 1
+    envsubst "$vars" < "$dir/nemo-eval-outage-config.yaml" | oc apply -f - || return 1
+
+    local cr="nemo-eval-cr.yaml"
+    if [ -n "$model_url" ]; then
+        envsubst "$vars" < "$dir/nemo-eval-selfcheck-config.yaml" | oc apply -f - || return 1
+        envsubst "$vars" < "$dir/nemo-eval-layered-config.yaml" | oc apply -f - || return 1
+        cr="nemo-eval-cr-llm.yaml"
+    else
+        print_warning "No model given: eval CR will carry only the builtin and outage configs"
+    fi
+
+    local existed=false
+    oc get nemoguardrails "$eval_name" -n "$namespace" &>/dev/null && existed=true
+    envsubst "$vars" < "$dir/$cr" | oc apply -f - || return 1
+    # The server reads its ConfigMaps at startup: restart an existing deployment so config changes apply
+    if [ "$existed" = true ]; then
+        oc rollout restart deployment/"$eval_name" -n "$namespace" >/dev/null 2>&1 || true
+    fi
+
+    print_success "NeMo Guardrails eval '$eval_name' applied"
+    wait_for_nemo_guardrails "$namespace" "$eval_name"
+}
+
+# Run the labelled evaluation. configs = comma list of config ids on the eval CR; if target_name is given,
+# that existing CR's default config is evaluated instead (no config id sent).
+# Returns the runner's exit code (0 ok, 1 target failure, 2 quality gate failed).
+run_nemo_guardrails_eval() {
+    local namespace="$1"
+    local eval_name="${2:-nemo-eval}"
+    local configs="${3:-builtin}"
+    local fail_closed="${4:-false}"
+    local out_dir="${5:-$NEMO_EVAL_DIR/reports/$(date +%Y%m%d-%H%M%S)}"
+    local target_name="${6:-}"
+
+    local args=() model="test" route
+    if [ -n "$target_name" ]; then
+        route=$(_nemo_route "$namespace" "$target_name")
+        [ -z "$route" ] && { print_error "No route found for NeMo Guardrails '$target_name'"; return 1; }
+        model=$(_nemo_request_model "$namespace" "$target_name")
+        args+=(--target "${target_name}=${route}")
+    else
+        route=$(_nemo_route "$namespace" "$eval_name")
+        [ -z "$route" ] && { print_error "No route found for NeMo Guardrails '$eval_name'"; return 1; }
+        local m
+        m=$(oc get configmap "${eval_name}-selfcheck-config" -n "$namespace" -o jsonpath='{.data.config\.yaml}' 2>/dev/null \
+            | awk '/model_name:/ {gsub(/"/,"",$2); print $2; exit}')
+        model="${m:-test}"
+        local cfg rails
+        local IFS_SAVE="$IFS"
+        IFS=','
+        for cfg in $configs; do
+            # Static config -> flows table (keep in sync with manifests/eval/*.yaml): used by --expect-rails
+            case "$cfg" in
+                builtin)   rails="detect sensitive data on input|regex check input" ;;
+                selfcheck) rails="self check input" ;;
+                layered)   rails="detect sensitive data on input|regex check input|self check input" ;;
+                outage)    rails="self check input" ;;
+                *) print_warning "Unknown eval config '$cfg' (skipping --expect-rails for it)"; rails="" ;;
+            esac
+            args+=(--target "${cfg}=${route},${cfg}")
+            [ -n "$rails" ] && args+=(--expect-rails "${cfg}=${rails}")
+        done
+        IFS="$IFS_SAVE"
+    fi
+
+    local token
+    token=$(_nemo_eval_token "$namespace")
+    [ -z "$token" ] && { print_error "No token available (oc whoami -t and SA token mint both failed)"; return 1; }
+
+    [ "$fail_closed" = "true" ] && args+=(--fail-closed)
+
+    print_step "Running labelled evaluation (reports: $out_dir)..."
+    local rc=0
+    NEMO_EVAL_TOKEN="$token" python3 -I "$NEMO_EVAL_DIR/guardrails_eval.py" \
+        "${args[@]}" --model "$model" --auth-probe --out "$out_dir" || rc=$?
+    unset token
+    case "$rc" in
+        0) print_success "Evaluation finished; reports in $out_dir" ;;
+        2) print_warning "Evaluation finished but the quality gate failed; reports in $out_dir" ;;
+        *) print_error "Evaluation reported target failures (exit $rc); reports in $out_dir" ;;
+    esac
+    return "$rc"
+}

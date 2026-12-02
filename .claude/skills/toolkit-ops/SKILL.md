@@ -55,7 +55,7 @@ All check scripts accept `--json`, `--quiet`, `--timeout N`. Results accumulate 
 
 | Script | Covers |
 |---|---|
-| `check-infra.sh` | tools, reachability, identity/IdP/cluster-admin, OCP version window (+ llm-d 4.20, MCP LCO 4.22), ClusterVersion/ClusterOperators, CSRs, node capacity, GPU allocatable/taints/MachineSets, default StorageClass, no ODH, no OSSM2, UWM |
+| `check-infra.sh` | tools, reachability, identity/IdP/cluster-admin, OCP version window (+ llm-d 4.20, MCP LCO 4.22), ClusterVersion/ClusterOperators, CSRs, node capacity, GPU allocatable/taints/MachineSets, DRA nodes (`gpu-dra`: ResourceSlice per `rhoai-toolkit.io/gpu-stack=dra` node; FAIL if ClusterPolicy and GPUCluster coexist), default StorageClass, no ODH, no OSSM2, UWM |
 | `check-platform.sh` | operator Subscriptions/CSVs/channels (fast-3.x, RHCL 1.4.x, Kueue 1.3), InstallPlans, lifecycle, DSCI, DSC phase/ReconcileComplete/upgrade gates, every component vs `datasciencecluster-v3-3X.yaml`, MCP LCO vs OCP, Kueue/JobSet rules, unhealthy pods, dashboard flags (DP warnings, removed flags, drift vs patch manifest), dashboard URL, Gateways, HardwareProfiles (GPU toleration, Kueue namespaces), S3 backends |
 | `check-serving.sh [-n ns] [--probe]` | InferenceService / LLMInferenceService Ready, pods, hardware-profile annotations, `/v1/models` via API service proxy |
 | `check-maas.sh [--no-diagnose]` | DSC field + conditions, CRDs, maas-api, DB secret, tenant, gateway (+hostname), Kuadrant, Authorino TLS, MaaSModelRefs, auth enforced on `/v1/models`, plus `diagnose-maas.sh --json` |

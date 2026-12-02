@@ -1,0 +1,17 @@
+# Adapted from hultzj/rhoai-3day-field-workshop (Apache-2.0); modified.
+# Render: envsubst '${NAMESPACE} ${GPU_PRODUCT}' < resourceclaim-shared.yaml.tmpl | oc apply -f -
+# A standalone claim: several pods may reference it by name and share the one allocated GPU.
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: shared-gpu
+  namespace: ${NAMESPACE}
+spec:
+  devices:
+    requests:
+    - name: gpu
+      exactly:
+        deviceClassName: gpu.nvidia.com
+        selectors:
+        - cel:
+            expression: "device.attributes['gpu.nvidia.com'].productName == '${GPU_PRODUCT}'"

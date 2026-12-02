@@ -36,6 +36,15 @@ def node(name, cpu, mem, gpu=0, worker=True):
     return n
 
 
+def dra_node(name):
+    n = node(name, 16, 64)
+    n["metadata"]["labels"]["rhoai-toolkit.io/gpu-stack"] = "dra"
+    n["metadata"]["labels"]["feature.node.kubernetes.io/pci-10de.present"] = "true"
+    n["spec"]["taints"] = [{"key": "nvidia.com/gpu", "effect": "NoSchedule"},
+                           {"key": "rhoai-toolkit.io/gpu-stack", "value": "dra", "effect": "NoSchedule"}]
+    return n
+
+
 def sub(pkg, ns, channel, csv):
     return [{"kind": "Subscription", "metadata": meta(pkg, ns), "spec": {"name": pkg, "channel": channel},
              "status": {"installedCSV": csv}},
@@ -64,7 +73,7 @@ R += [{"kind": "ClusterVersion", "metadata": meta("version"),
       {"kind": "ConfigMap", "metadata": meta("cluster-monitoring-config", "openshift-monitoring"), "data": {"config.yaml": "enableUserWorkload: true\n"}},
       {"kind": "Ingress", "metadata": meta("cluster"), "spec": {"domain": "apps.mock.test"}}]
 for n in ["redhat-ods-operator", "redhat-ods-applications", "redhat-ai-gateway-infra", "openshift-ingress",
-          "kuadrant-system", "models-as-a-service", "open-webui", "seaweedfs", "openshift-monitoring"]:
+          "redhat-connectivity-link-operator", "models-as-a-service", "open-webui", "seaweedfs", "openshift-monitoring"]:
     R.append(ns(n))
 R.append(ns("maas-ratelimit-demo", **{"opendatahub.io/dashboard": "true"}))
 R.append(ns("team-queue", **{"kueue.openshift.io/managed": "true"}))
@@ -117,12 +126,14 @@ R.append({"kind": "Secret", "metadata": meta("api-token-secret", "nemo-guardrail
 R.append({"kind": "ConfigMap", "metadata": meta("nemo-quickstart-config", "nemo-guardrails-demo"),
           "data": {"config.yaml": "models:\n  - type: main\n    parameters:\n      model_name: \"qwen3-8b\"\n"}})
 R.append({"kind": "Route", "metadata": meta("nemo-quickstart", "nemo-guardrails-demo"), "spec": {"host": "nemo.ok.test"}})
+R.append({"kind": "NemoGuardrails", "metadata": meta("nemo-eval", "nemo-guardrails-demo"), "status": {"phase": "Ready"}})
+R.append({"kind": "Route", "metadata": meta("nemo-eval", "nemo-guardrails-demo"), "spec": {"host": "nemo-eval.ok.test"}})
 R.append(deploy("lemonade-stand", "nemo-guardrails-demo"))
 R.append({"kind": "Route", "metadata": meta("lemonade-stand", "nemo-guardrails-demo"), "spec": {"host": "lemonade.ok.test"}})
 R.append({"kind": "Secret", "metadata": meta("maas-db-config", "redhat-ai-gateway-infra"), "data": {"DB_CONNECTION_URL": "cG9zdGdyZXM="}})
 R.append({"kind": "MaasTenantConfig", "metadata": meta("default-tenant", "models-as-a-service"), "status": {"conditions": [cond("Ready")]}})
-R.append({"kind": "Kuadrant", "metadata": meta("kuadrant", "kuadrant-system"), "status": {"conditions": [cond("Ready")]}})
-R.append({"kind": "Authorino", "metadata": meta("authorino", "kuadrant-system"), "spec": {"listener": {"tls": {"enabled": True}}}})
+R.append({"kind": "Kuadrant", "metadata": meta("kuadrant", "redhat-connectivity-link-operator"), "status": {"conditions": [cond("Ready")]}})
+R.append({"kind": "Authorino", "metadata": meta("authorino", "redhat-connectivity-link-operator"), "spec": {"listener": {"tls": {"enabled": True}}}})
 R.append({"kind": "MaaSModelRef", "metadata": meta("simulator", "maas-models"), "status": {"conditions": [cond("Ready")]}})
 R.append({"kind": "LLMInferenceService", "metadata": meta("simulator", "maas-models", labels={"maas.opendatahub.io/model": "true"}),
           "spec": {"model": {"name": "facebook/opt-125m"}}, "status": {"conditions": [cond("Ready")], "url": "https://maas.apps.mock.test/maas-models/simulator"}})
@@ -134,6 +145,12 @@ R.append({"kind": "Pod", "metadata": meta("rate-limit-testing-0", "maas-ratelimi
 R.append({"kind": "ConfigMap", "metadata": meta("notebook-env", "maas-ratelimit-demo"),
           "data": {"NAMESPACE": "maas-ratelimit-demo", "MAAS_ENDPOINT": "maas.apps.mock.test", "MODEL_ID": "facebook/opt-125m",
                    "MODEL_NAME": "simulator", "MODEL_NAMESPACE": "maas-models", "MAAS_ROUTING": "path"}})
+
+# DRA GPU node (demo/dra-gpu-demo): no nvidia.com/gpu allocatable, gpu.nvidia.com ResourceSlice present
+R.append(dra_node("gpu-dra-0"))
+R.append({"kind": "ResourceSlice", "metadata": meta("gpu-dra-0-gpu.nvidia.com-abcde"),
+          "spec": {"driver": "gpu.nvidia.com", "nodeName": "gpu-dra-0",
+                   "devices": [{"name": "gpu-0", "attributes": {"productName": {"string": "NVIDIA L4"}}}]}})
 
 # Live-cluster regressions (2026-11-10): stopped GPU instance, stopped model, restart-only pod, DSPA condition
 stopped = node("gpu-1", 16, 64, gpu=1)

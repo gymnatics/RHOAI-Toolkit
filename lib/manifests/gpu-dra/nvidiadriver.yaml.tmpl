@@ -1,0 +1,22 @@
+# Adapted from hultzj/rhoai-3day-field-workshop (Apache-2.0); modified.
+# Render with: envsubst '${GPU_DRIVER_VERSION}' < nvidiadriver.yaml.tmpl | oc apply -f -
+# GPU_DRIVER_VERSION is read from the installed CSV relatedImages at runtime (driver >= 580).
+apiVersion: nvidia.com/v1alpha1
+kind: NVIDIADriver
+metadata:
+  name: gpu-driver
+spec:
+  driverType: gpu
+  repository: nvcr.io/nvidia
+  image: driver
+  version: "${GPU_DRIVER_VERSION}"
+  nodeSelector:
+    rhoai-toolkit.io/gpu-stack: dra
+  tolerations:
+  - key: nvidia.com/gpu
+    operator: Exists
+    effect: NoSchedule
+  - key: rhoai-toolkit.io/gpu-stack
+    operator: Equal
+    value: dra
+    effect: NoSchedule

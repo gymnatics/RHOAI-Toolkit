@@ -16,6 +16,8 @@
 #   --az ZONE              Availability zone (e.g., us-east-2a)
 #   --replicas N           Number of replicas (default: 0)
 #   --volume-size SIZE     Root volume size in GB (default: from existing MachineSet)
+#   --dra                  Dedicated DRA GPU node (name *-gpu-dra-*, label/taint rhoai-toolkit.io/gpu-stack=dra,
+#                          skips ClusterPolicy auto-create; see demo/dra-gpu-demo)
 #   --apply                Apply the MachineSet immediately
 #   --help                 Show this help
 #
@@ -36,6 +38,7 @@ CLI_AZ=""
 CLI_REPLICAS=""
 CLI_VOLUME_SIZE=""
 CLI_APPLY=false
+CLI_DRA=false
 NON_INTERACTIVE=false
 
 while [[ $# -gt 0 ]]; do
@@ -70,6 +73,10 @@ while [[ $# -gt 0 ]]; do
             CLI_APPLY=true
             shift
             ;;
+        --dra)
+            CLI_DRA=true
+            shift
+            ;;
         --help)
             echo "Usage: $0 [OPTIONS]"
             echo ""
@@ -80,6 +87,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --az ZONE              Availability zone"
             echo "  --replicas N           Number of replicas (default: 0)"
             echo "  --volume-size SIZE     Root volume size in GB (default: 100, recommend 200 for large models)"
+            echo "  --dra                  Create a dedicated DRA GPU node (see demo/dra-gpu-demo)"
             echo "  --apply                Apply the MachineSet immediately"
             echo "  --help                 Show this help"
             echo ""
@@ -596,6 +604,16 @@ echo ""
 
 # Generate MachineSet name
 MACHINESET_NAME="${CLUSTER_ID}-gpu-worker-${INSTANCE_TYPE}-${AZ}"
+DRA_NODE_LABEL=""
+DRA_NODE_TAINT=""
+if [ "$CLI_DRA" = true ]; then
+    # No "gpu-worker" in the name: the node-scheduler scale script (*gpu-worker* match) skips it
+    MACHINESET_NAME="${CLUSTER_ID}-gpu-dra-${INSTANCE_TYPE}-${AZ}"
+    DRA_NODE_LABEL="          rhoai-toolkit.io/gpu-stack: dra"
+    DRA_NODE_TAINT="        - effect: NoSchedule
+          key: rhoai-toolkit.io/gpu-stack
+          value: dra"
+fi
 
 # Create the GPU MachineSet YAML
 OUTPUT_FILE="gpu-machineset-${INSTANCE_TYPE}-${AZ}.yaml"
@@ -659,9 +677,11 @@ spec:
       metadata:
         labels:
           node-role.kubernetes.io/gpu-worker: ''
+${DRA_NODE_LABEL}
       taints:
         - effect: NoSchedule
           key: nvidia.com/gpu
+${DRA_NODE_TAINT}
       lifecycleHooks: {}
       providerSpec:
         value:
@@ -786,7 +806,9 @@ if [ "$SHOULD_APPLY" = true ]; then
         echo ""
         
         # Check if GPU ClusterPolicy needs to be created
-        if oc get crd clusterpolicies.nvidia.com &>/dev/null; then
+        if [ "$CLI_DRA" = true ]; then
+            print_info "DRA nodes use GPUCluster; a ClusterPolicy would block it - see demo/dra-gpu-demo"
+        elif oc get crd clusterpolicies.nvidia.com &>/dev/null; then
             if ! oc get clusterpolicy gpu-cluster-policy &>/dev/null; then
                 print_info "GPU Operator detected but no ClusterPolicy found"
                 

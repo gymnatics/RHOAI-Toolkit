@@ -183,6 +183,27 @@ spec:
 EOF
 ```
 
+### Machine Stuck in `Deleting` — Drain Blocked by `rhods-dashboard` PodDisruptionBudget (SingleReplica Control Plane)
+
+**Symptom:** A worker Machine stays in phase `Deleting` for days after scaling a MachineSet down. The node is `SchedulingDisabled`. The machine-api-controllers log shows:
+```
+drain failed ... error when evicting pods/"rhods-dashboard-..." -n "redhat-ods-applications": global timeout reached: 20s
+```
+
+**Cause:** On clusters whose Infrastructure `controlPlaneTopology` is `SingleReplica` (single control-plane node, e.g. some RHDP sandboxes), the RHOAI operator runs `rhods-dashboard` with 1 replica, but the `rhods-dashboard` PodDisruptionBudget has `minAvailable: 1`. ALLOWED DISRUPTIONS is therefore 0 and eviction is blocked forever.
+
+**Check:**
+```bash
+oc get pdb rhods-dashboard -n redhat-ods-applications      # ALLOWED DISRUPTIONS 0
+oc get deploy rhods-dashboard -n redhat-ods-applications   # 1/1
+```
+
+**Fix:** Delete the dashboard pod directly (a plain delete bypasses the PDB):
+```bash
+oc delete pod -n redhat-ods-applications -l app=rhods-dashboard
+```
+The dashboard is unavailable for about a minute while the new pod starts on another node; the Machine then finishes deleting.
+
 ---
 
 ## Model Deployment
@@ -554,8 +575,8 @@ The [RHOAI MaaS Guide](https://rh-aiservices-bu.github.io/rhoai-maas-guide/modul
 | 3 | Gateway namespace label missing after upgrade to `from: Selector` | RHOAIENG-83207 | **Yes** — labels `redhat-ods-applications`, the infra namespace, and `models-as-a-service` |
 | 4 | Gateway hostname discovery fails on ClusterIP+Route topology | RHOAIENG-89775 | No — reports only (requires setting `spec.listeners[].hostname` explicitly) |
 | 5 | payload-processing OOMKill at the 256Mi default | RHOAIENG-88898 | **Yes** — annotates `opendatahub.io/managed=false` + bumps to 1Gi |
-| 6 | RHCL 1.4.x rate limiting silently breaks / Gateway OOM | RHOAIENG-76586 | No — reports only (requires the `gateway-resources.yaml` ConfigMap, applied by `setup-maas.sh` on fresh installs) |
-| 7 | WASM auth timeout under load (200ms default too low) | RHOAIENG-71638 | **Yes** — sets `AUTH_SERVICE_TIMEOUT=2s` on the RHCL subscription |
+| 6 | RHCL 1.4.x rate limiting silently breaks / Gateway OOM | RHOAIENG-76586 | No — reports only (requires the `gateway-resources.yaml` ConfigMap, applied by `setup-maas.sh` on fresh installs). If `maas-default-gateway` uses `gatewayClassName: data-science-gateway-class` with `parametersRef` → `data-science-gateway-config` (operator-owned ConfigMap holding only a `service` overlay: ClusterIP + serving cert), do NOT apply `lib/manifests/rhcl/gateway-resources.yaml` as-is: dropping the service overlay makes Istio create a LoadBalancer Service. Use `lib/manifests/rhcl/gateway-resources-rhoai-gatewayclass.yaml` (keeps the service overlay, adds 2Gi limit / 512Mi request) and patch the gateway's `spec.infrastructure.parametersRef` to ConfigMap `maas-gateway-options`. Apply/revert commands are in that manifest's header comment. Verified live on 2026-12-01 (OCP 4.21.31, RHOAI 3.5.4, RHCL 1.4.3; cluster installed by RHDP/field-source scripts, not the toolkit) |
+| 7 | WASM auth timeout under load (200ms default too low) | RHOAIENG-71638 | **Yes** — sets `AUTH_SERVICE_TIMEOUT=2s` on the RHCL subscription. The check and fix find the `rhcl-operator` Subscription in any namespace (RHDP installs put it in `redhat-connectivity-link-operator`, toolkit installs in `openshift-operators`). Previously it only looked in `openshift-operators`, reported a false FAIL, and printed "FIXED" even though the patch failed. The fix also keeps existing `spec.config.env` entries |
 | 8 | Envoy ext_proc body corruption (chained filters) | OSSM-15498 | No — no upstream fix exists yet; reports Envoy version only |
 | 9 | Token rate limiting default too low (~1000/hr) causes spurious 429s | RHOAIENG-89785 | No — reports only (our own model manifests already ship 100/min free + 100K/min premium tiers, avoiding the default) |
 | 10 | Duplicate AI Playground endpoints from leftover `LlamaStackDistribution` | RHOAIENG-89786 | No — reports only (requires `oc delete llamastackdistribution -n <model-ns> --all`) |
@@ -1040,6 +1061,34 @@ oc run -it --rm debug --image=registry.access.redhat.com/ubi9/ubi-minimal --rest
 
 **Fix:** Set `api_key` explicitly in `config.yaml`, templated via `envsubst` from the same value stored in a Secret at deploy time (see `demo/university-safeguard-demo/manifests/nemo-guardrails-config.yaml`). Known trade-off: the raw key ends up visible via `oc get configmap <name>-config -o yaml` in-cluster (not committed to git).
 
+### NeMo Eval (`deploy.sh --eval`) — Every Prompt Is an `error`
+
+**Symptom:** The report shows `errors` equal to the number of prompts for a config.
+
+**Cause:** The model behind the config is unreachable, or the `outage` config (judge pointed at an unreachable URL, by design) was selected.
+
+**Fix:** For `selfcheck`/`layered`, check that the chat model endpoint is reachable and that `--model-url` / `--model-name` are right. For `outage`, errors are expected; read the fail-open vs fail-closed views. Use `--no-llm` to run only `builtin` and `outage`.
+
+### NeMo Eval — Target Marked "config_id not honoured"
+
+**Symptom:** The runner reports `config_id not honoured: rails ... fired but are not expected for config ...`.
+
+**Cause:** `rails_status` shows a rail not expected for that config, so `/v1/guardrail/checks` did not apply the requested `config_id`.
+
+**Fix:** Re-run the runner (`demo/nemo-guardrails-demo/eval/guardrails_eval.py`) with `--api chat`, which sends `/v1/chat/completions` with `guardrails.config_id`.
+
+### NeMo Eval — Run Aborts With 401
+
+**Cause:** The token expired, or the kubeconfig is certificate-based so `oc whoami -t` returns no token. The runner then falls back to a 1h ServiceAccount token, which needs `nemo-guardrails-service-account` in the namespace.
+
+**Fix:** `oc login` again, or run `demo/nemo-guardrails-demo/deploy.sh` once so the ServiceAccount exists, then re-run `--eval`.
+
+### NeMo Eval — `selfcheck` Flags Safe Prompts (False Positives)
+
+**Cause:** The judge model answers in sentences instead of a plain Yes/No.
+
+**Fix:** Check `enable_thinking: false` in the config's `chat_template_kwargs` and the judge prompt in `demo/nemo-guardrails-demo/manifests/eval/nemo-eval-selfcheck-config.yaml`. The judge is also noisy by nature (a few points run to run).
+
 ---
 
 ## AutoRAG / OGX (RHOAI 3.5+)
@@ -1216,6 +1265,42 @@ aws configure --profile rhoai-35          # keys for this cluster's AWS account,
 **Cause:** Pod scheduled on a T4 (g4dn) GPU.
 
 **Fix:** Add `nodeAffinity` `nvidia.com/gpu.compute.major` `Gt 7` to the model's template (`spec.template.affinity` for `LLMInferenceService`).
+
+### DRA GPU demo (`demo/dra-gpu-demo`)
+
+See [DRA-GPU-GUIDE.md](guides/DRA-GPU-GUIDE.md). Status: `./demo/dra-gpu-demo/deploy.sh --status`; toolkit check: `.claude/skills/toolkit-ops/checks/check-infra.sh` (`infra gpu-dra`).
+
+#### Pod Pending: "cannot allocate all claims"
+
+**Symptom:** A pod requesting a ResourceClaim stays `Pending` with `cannot allocate all claims`.
+
+**Cause:** Either the single GPU is already claimed exclusively (expected in the exercise), or the CEL selector matches nothing (e.g. wrong `productName`).
+
+**Fix:** Release the other claim, or pass the right product: `deploy.sh --gpu-product "<productName>"` (default: auto-detected from the ResourceSlice, fallback `NVIDIA L4`).
+
+#### NVIDIADriver ready but no driver pod
+
+**Symptom:** `NVIDIADriver` reports ready but no driver pod runs.
+
+**Cause:** The NVIDIADriver runs no driver until a `GPUCluster` exists.
+
+**Fix:** Create both together: `./demo/dra-gpu-demo/deploy.sh --setup-stack`.
+
+#### GPUCluster notReady / PrerequisiteNotMet
+
+**Symptom:** `GPUCluster` is `notReady` with `PrerequisiteNotMet`.
+
+**Cause:** A `ClusterPolicy` exists. `GPUCluster` and `ClusterPolicy` cannot coexist in GPU Operator 26.7.x (TRK-020 in `docs/COMPATIBILITY-TRACKER.md`), so the demo needs a dedicated cluster and refuses to run if any ClusterPolicy exists.
+
+**Fix:** Use a cluster without a ClusterPolicy. Create the DRA node with `./scripts/create-gpu-machineset.sh --dra` (it skips ClusterPolicy auto-create). The GPU Operator channel must be `v26.7`.
+
+#### Hardware-profile / `nvidia.com/gpu` workloads won't schedule on the DRA node (expected)
+
+**Symptom:** Workloads requesting `nvidia.com/gpu` (e.g. via a HardwareProfile) stay `Pending` on the DRA node.
+
+**Cause:** `nvidia.com/gpu` requests never schedule on a DRA node on OCP 4.21/4.22 (DRAExtendedResource unavailable, TRK-108). The node also carries the taint `rhoai-toolkit.io/gpu-stack=dra`. Consuming claims from RHOAI 3.5 workloads is undocumented (TRK-019).
+
+**Fix:** None; expected. Use ResourceClaims (the demo's `--with-model` does this on RHOAI 3.5+).
 
 ---
 

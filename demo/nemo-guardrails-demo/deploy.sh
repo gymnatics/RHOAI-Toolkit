@@ -10,7 +10,16 @@
 #   ./deploy.sh -n my-project                # Custom namespace
 #   ./deploy.sh --selfcheck                  # With LLM self-check (auto-detects the chat model)
 #   ./deploy.sh --selfcheck --model-url URL --model-name SERVED_ID   # explicit model
-#   ./deploy.sh --delete                     # Remove deployment
+#   ./deploy.sh --delete                     # Remove deployment (also the nemo-eval CR and its ConfigMaps)
+#
+# Labelled evaluation (RHOAI 3.4+; sends eval/prompts.jsonl to the guardrails routes, read-only against
+# existing CRs; reports in eval/reports/<timestamp>):
+#   ./deploy.sh --eval                       # Deploy CR 'nemo-eval' (builtin, selfcheck, layered, outage), run, report
+#   ./deploy.sh --eval --no-llm              # builtin + outage only (no model needed)
+#   ./deploy.sh --eval --config builtin,layered   # evaluate only these config ids (default: all except outage)
+#   ./deploy.sh --eval --fail-closed         # headline numbers count errors as blocked (both views are always reported)
+#   ./deploy.sh --eval --eval-target nemo-quickstart   # evaluate an existing CR's default config; nothing is deployed
+#   ./deploy.sh --eval --eval-out DIR        # report directory
 ################################################################################
 
 set -e
@@ -22,6 +31,8 @@ source "$ROOT_DIR/lib/utils/colors.sh"
 source "$ROOT_DIR/lib/utils/common.sh"
 source "$ROOT_DIR/lib/functions/nemo-guardrails.sh"
 source "$ROOT_DIR/lib/functions/notebook-env.sh"
+source "$ROOT_DIR/lib/utils/os-compat.sh"
+source "$ROOT_DIR/lib/utils/rhoai-version.sh"
 
 NAMESPACE="nemo-guardrails-demo"
 # Positional namespace still works (./deploy.sh my-ns); a leading flag (e.g. --delete) is not a namespace
@@ -31,6 +42,13 @@ MODE="basic"
 DELETE_MODE=false
 MODEL_URL=""
 MODEL_NAME=""
+EVAL_MODE=false
+EVAL_NAME="nemo-eval"
+EVAL_CONFIGS=""
+EVAL_FAIL_CLOSED=false
+EVAL_TARGET=""
+EVAL_OUT=""
+NO_LLM=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -40,8 +58,24 @@ while [[ $# -gt 0 ]]; do
         --model-url) MODEL_URL="$2"; shift 2 ;;
         --model-name) MODEL_NAME="$2"; shift 2 ;;
         --delete) DELETE_MODE=true; shift ;;
+        --eval) EVAL_MODE=true; shift ;;
+        --config) EVAL_CONFIGS="$2"; shift 2 ;;
+        --fail-closed) EVAL_FAIL_CLOSED=true; shift ;;
+        --eval-target) EVAL_TARGET="$2"; shift 2 ;;
+        --eval-out) EVAL_OUT="$2"; shift 2 ;;
+        --no-llm) NO_LLM=true; shift ;;
         -h|--help)
             echo "Usage: $0 [-n namespace] [--name NAME] [--selfcheck [--model-url URL --model-name ID]] [--delete]"
+            echo "       $0 --eval [--config ID[,ID]] [--fail-closed] [--eval-target NAME] [--eval-out DIR] [--no-llm]"
+            echo "                 [--model-url URL --model-name ID] [-n namespace]"
+            echo ""
+            echo "Evaluation flags (deploys CR 'nemo-eval' unless --eval-target is given, then scores eval/prompts.jsonl):"
+            echo "  --eval               Run the labelled evaluation instead of the normal demo deploy"
+            echo "  --config ID[,ID]     Config ids to evaluate: builtin, selfcheck, layered, outage (default: all loaded except outage)"
+            echo "  --fail-closed        Headline metrics treat errors as blocked (fail-open and fail-closed are both reported)"
+            echo "  --eval-target NAME   Evaluate the default config of an existing CR (e.g. nemo-quickstart); deploys nothing"
+            echo "  --eval-out DIR       Report directory (default: eval/reports/<timestamp>)"
+            echo "  --no-llm             Skip the model-backed configs (builtin + outage only)"
             exit 0
             ;;
         *) shift ;;
@@ -54,6 +88,10 @@ if [ "$DELETE_MODE" = true ]; then
     print_step "Removing NeMo Guardrails from $NAMESPACE..."
     oc delete nemoguardrails "$GUARDRAILS_NAME" -n "$NAMESPACE" --ignore-not-found 2>/dev/null
     oc delete configmap "${GUARDRAILS_NAME}-config" -n "$NAMESPACE" --ignore-not-found 2>/dev/null
+    oc delete nemoguardrails "$EVAL_NAME" -n "$NAMESPACE" --ignore-not-found 2>/dev/null
+    for cm in builtin selfcheck layered outage; do
+        oc delete configmap "${EVAL_NAME}-${cm}-config" -n "$NAMESPACE" --ignore-not-found 2>/dev/null
+    done
     oc delete secret api-token-secret -n "$NAMESPACE" --ignore-not-found 2>/dev/null
     oc delete rolebinding nemo-guardrails-service-account-view -n "$NAMESPACE" --ignore-not-found 2>/dev/null
     oc delete serviceaccount nemo-guardrails-service-account -n "$NAMESPACE" --ignore-not-found 2>/dev/null
@@ -70,6 +108,55 @@ fi
 if ! oc get crd nemoguardrails.trustyai.opendatahub.io &>/dev/null; then
     print_error "NemoGuardrails CRD not found. Ensure TrustyAI is enabled in your DataScienceCluster."
     exit 1
+fi
+
+if [ "$EVAL_MODE" = true ]; then
+    if ! is_rhoai_34_or_higher; then
+        print_warning "NeMo Guardrails needs RHOAI 3.4+ (detected: ${RHOAI_VERSION:-unknown}); the evaluation may fail"
+    fi
+    ensure_namespace "$NAMESPACE"
+
+    eval_model_url=""
+    eval_model_name=""
+    if [ -z "$EVAL_TARGET" ] && [ "$NO_LLM" != true ]; then
+        eval_model_url="$MODEL_URL"
+        eval_model_name="$MODEL_NAME"
+        if [ -z "$eval_model_url" ]; then
+            print_step "Eval: detecting a chat model for the selfcheck and layered configs..."
+            if detect_direct_llm_endpoint "$NAMESPACE" && [ -n "$DIRECT_BASE_URL" ]; then
+                eval_model_url="$DIRECT_BASE_URL"
+                eval_model_name="${MODEL_NAME:-$(resolve_served_model_id "$DIRECT_MODEL_NAME" "$DIRECT_MODEL_NS")}"
+                [[ "$eval_model_url" == https://* ]] && print_warning "Model endpoint is https ($eval_model_url); NeMo may reject its service-CA certificate"
+            else
+                print_warning "No chat model found: evaluating builtin and outage configs only (pass --model-url/--model-name to include selfcheck and layered)"
+            fi
+        fi
+        if [ -n "$eval_model_url" ] && [ -z "$eval_model_name" ]; then
+            print_error "--model-name SERVED_ID is required with --model-url"
+            exit 1
+        fi
+        [ -n "$eval_model_url" ] && print_info "Using model: $eval_model_url ($eval_model_name)"
+    fi
+
+    # The api-token-secret is only needed by the CR env (optional); do not touch it if it exists
+    if ! oc get secret api-token-secret -n "$NAMESPACE" &>/dev/null; then
+        setup_nemo_guardrails_auth "$NAMESPACE"
+    fi
+
+    if [ -z "$EVAL_TARGET" ]; then
+        deploy_nemo_guardrails_eval "$NAMESPACE" "$EVAL_NAME" "$eval_model_url" "$eval_model_name" \
+            || { print_error "Eval CR '$EVAL_NAME' did not become ready"; exit 1; }
+        if [ -z "$EVAL_CONFIGS" ]; then
+            EVAL_CONFIGS="builtin"
+            [ -n "$eval_model_url" ] && EVAL_CONFIGS="builtin,selfcheck,layered"
+        fi
+    else
+        print_info "Evaluating existing CR '$EVAL_TARGET' (default config); nothing is deployed or restarted"
+    fi
+
+    eval_rc=0
+    run_nemo_guardrails_eval "$NAMESPACE" "$EVAL_NAME" "$EVAL_CONFIGS" "$EVAL_FAIL_CLOSED" "$EVAL_OUT" "$EVAL_TARGET" || eval_rc=$?
+    exit "$eval_rc"
 fi
 
 ensure_namespace "$NAMESPACE"
