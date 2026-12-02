@@ -146,6 +146,6 @@ Which toolkit-enabled features rely on TP / DP. Update when tiers change.
 | Date | Reviewer | Scope | Baseline | Notes |
 |---|---|---|---|---|
 | 2026-12-02 | compat-tracker | single item: DRA GPU research (TRK-019/020/021/108) | — | From NVIDIA GPU Operator v26.7.3 source, OCP 4.21/4.22 RN, Pyxis catalog. Added with `demo/dra-gpu-demo` offline build. |
-| 2026-11-10 | /toolkit-ops | Live verification of RHOAI 3.5.1 (OCP 4.21) and 3.4.6 (OCP 4.20) clusters | — | See `docs/test-reports/toolkit-ops-2026-11-10.md` and `docs/test-reports/toolkit-ops-2026-11-10-fix-plan.md`. |
+| 2026-11-10 | /toolkit-ops | Live verification of RHOAI 3.5.1 (OCP 4.21) and 3.4.6 (OCP 4.20) clusters | — | Reports kept locally in `docs/test-reports/` (gitignored, not committed). |
 | 2026-11-04 | sonnet-scribe | single item TRK-004 / AutoRAG cascade docs | — | Expanded TRK-004 Finding for full cascade; linked `docs/bugs/autorag-ogx-3.5-cascade.md` + 401 bug report. Status remains Monitoring. |
 | 2026-10-23 | compat-tracker (initial) | Full: repo + 3.3/3.4/3.5 RN (TP/DP chapters) + SupportedConfigs + lifecycle API + rhods-operator/odh-dashboard source (3.4/3.5/3.6 branches) | 4de6f4a + uncommitted | Initial tracker. 9 open, 6 future. |

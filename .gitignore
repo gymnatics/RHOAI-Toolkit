@@ -104,3 +104,6 @@ graphify-out/
 
 # NeMo Guardrails eval reports (generated)
 demo/nemo-guardrails-demo/eval/reports/
+
+# Test/health reports contain cluster hostnames and namespaces: keep local, never commit
+docs/test-reports/
