@@ -155,9 +155,11 @@ while IFS='|' read -r demo ns type target cond; do
     # Expand ${VAR:-default} only (no globbing: target may be "*")
     [[ "$ns" == *'$'* ]] && ns="$(eval "printf '%s' \"$ns\"")"
     [[ "$target" == *'$'* ]] && target="$(eval "printf '%s' \"$target\"")"
-    # 5th field is either a version gate or a field condition
-    gate=""; fcond=""
-    if [[ "$cond" == rhoai* ]]; then gate="$cond"; else fcond="$cond"; fi
+    # 5th field is a version gate, "optional", or a field condition
+    gate=""; fcond=""; optional=false
+    if [[ "$cond" == rhoai* ]]; then gate="$cond"
+    elif [ "$cond" = optional ]; then optional=true
+    else fcond="$cond"; fi
     if [ "$demo" != "$current" ]; then
         current="$demo"; skip_demo=false; first=true
     fi
@@ -171,7 +173,11 @@ while IFS='|' read -r demo ns type target cond; do
             record "demo:$demo" deployed SKIP "not deployed ($msg)"
             skip_demo=true; continue
         fi
-        st=FAIL; hint="Re-run demo/$demo deploy script; see reference/demo-checks.md"
+        if $optional && ! $first; then
+            st=WARN; msg="$msg (optional component)"
+        else
+            st=FAIL; hint="Re-run demo/$demo deploy script; see reference/demo-checks.md"
+        fi
     fi
     first=false; checked=$((checked+1))
     record "demo:$demo" "$id" "$st" "$msg" "$hint"

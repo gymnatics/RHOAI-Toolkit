@@ -133,6 +133,22 @@ expect "$WORK/demos.tsv" demo:maas-ratelimit-demo notebook:rate-limit-testing PA
 run demos-explicit check-demos.sh --demo n8n-demo
 expect "$WORK/demos-explicit.tsv" demo:n8n-demo deploy:n8n FAIL
 
+# "optional" rows: lightspeed deployed without the custom MCP server (no 0-test namespace) -> WARN, not FAIL
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-lightspeed.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+f["resources"] += [
+    {"kind": "Namespace", "metadata": {"name": "lightspeed-demo", "labels": {}}},
+    {"kind": "OLSConfig", "metadata": {"name": "cluster"}, "status": {"overallStatus": "Ready"}},
+    {"kind": "Deployment", "metadata": {"name": "customer-portal", "namespace": "lightspeed-demo"},
+     "spec": {"replicas": 1}, "status": {"readyReplicas": 1}},
+]
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-lightspeed.json" run demos-optional check-demos.sh --demo lightspeed-demo
+expect "$WORK/demos-optional.tsv" demo:lightspeed-demo field:olsconfig/cluster PASS
+expect "$WORK/demos-optional.tsv" demo:lightspeed-demo deploy:oc-mcp-server WARN
+
 run notebooks check-notebooks.sh --demo maas-ratelimit-demo
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo wb:rate-limit-testing PASS
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo wb:rate-limit-testing-image WARN
