@@ -14,6 +14,7 @@
 #   ./deploy.sh                         # Deploy to financial-loan-demo namespace
 #   ./deploy.sh -n my-namespace          # Custom namespace
 #   ./deploy.sh --llm-url URL            # Specify LLM endpoint
+#   ./deploy.sh --llm-url URL --llm-model ID  # ...and its served model id (else derived from the URL)
 #   ./deploy.sh --skip-webapp            # Infra only, no web app build
 #   ./deploy.sh --delete                 # Remove deployment
 ################################################################################
@@ -33,6 +34,7 @@ NAMESPACE="financial-loan-demo"
 # Positional namespace still works (./deploy.sh my-ns); a leading flag (e.g. --delete) is not a namespace
 [[ -n "${1:-}" && "${1:-}" != -* ]] && NAMESPACE="$1"
 LLM_URL=""
+LLM_MODEL_FLAG=""
 DELETE_MODE=false
 SKIP_WEBAPP=false
 DEPLOY_MODEL_ONLY=false
@@ -41,11 +43,12 @@ while [[ $# -gt 0 ]]; do
     case $1 in
         -n|--namespace) NAMESPACE="$2"; shift 2 ;;
         --llm-url) LLM_URL="$2"; shift 2 ;;
+        --llm-model) LLM_MODEL_FLAG="$2"; shift 2 ;;
         --skip-webapp) SKIP_WEBAPP=true; shift ;;
         --deploy-model) DEPLOY_MODEL_ONLY=true; shift ;;
         --delete) DELETE_MODE=true; shift ;;
         -h|--help)
-            echo "Usage: $0 [-n namespace] [--llm-url URL] [--skip-webapp] [--deploy-model] [--delete]"
+            echo "Usage: $0 [-n namespace] [--llm-url URL [--llm-model ID]] [--skip-webapp] [--deploy-model] [--delete]"
             echo "  --deploy-model  only (re)deploy the predictive model microloan-sklearn (run after the"
             echo "                  predictive-model-development notebook has uploaded s3://models/microloan/model.joblib)"
             exit 0
@@ -251,10 +254,24 @@ if [ -z "$LLM_URL" ]; then
             fi
         fi
     fi
+elif [ -z "$LLM_MODEL_FLAG" ]; then
+    # --llm-url without --llm-model: derive the KServe resource from an in-cluster URL
+    # (http://<name>-predictor.<ns>.svc... or <name>-kserve-workload-svc.<ns>.svc...).
+    # Without this the web app fell back to the first LLMInferenceService in the cluster,
+    # whose served id usually does not match the URL (chat calls then fail with 404).
+    _llm_host=$(sed -E 's#^[a-zA-Z]+://##; s#[:/].*$##' <<< "$LLM_URL")
+    if [[ "$_llm_host" =~ ^(.+)-(predictor|kserve-workload-svc)\.([a-z0-9-]+)\.svc ]]; then
+        LLM_ISVC="${BASH_REMATCH[1]}"
+        LLM_MODEL_NS="${BASH_REMATCH[3]}"
+    else
+        print_warning "Cannot derive the served model id from --llm-url; pass --llm-model <id>"
+    fi
 fi
 
 # OpenAI "model" field = served id (LLMInferenceService spec.model.name), not the resource name
-if [ -n "${LLM_ISVC:-}" ] && [ -n "${LLM_MODEL_NS:-${DIRECT_MODEL_NS:-}}" ]; then
+if [ -n "$LLM_MODEL_FLAG" ]; then
+    LLM_MODEL_NAME="$LLM_MODEL_FLAG"
+elif [ -n "${LLM_ISVC:-}" ] && [ -n "${LLM_MODEL_NS:-${DIRECT_MODEL_NS:-}}" ]; then
     LLM_MODEL_NAME=$(resolve_served_model_id "$LLM_ISVC" "${LLM_MODEL_NS:-$DIRECT_MODEL_NS}")
 fi
 
@@ -327,7 +344,7 @@ if [ "$SKIP_WEBAPP" = false ] && [ -d "$WEBAPP_DIR" ]; then
         fi
     fi
     # The chat API needs the served id (LLMInferenceService spec.model.name), not the resource name
-    if [ -n "${LLM_MODEL_NS:-${DIRECT_MODEL_NS:-}}" ]; then
+    if [ -z "$LLM_MODEL_FLAG" ] && [ -n "${LLM_MODEL_NS:-${DIRECT_MODEL_NS:-}}" ]; then
         LLM_MODEL_NAME=$(resolve_served_model_id "$LLM_MODEL_NAME" "${LLM_MODEL_NS:-$DIRECT_MODEL_NS}")
     fi
     print_info "LLM model name for web app: $LLM_MODEL_NAME"

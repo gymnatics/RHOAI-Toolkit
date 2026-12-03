@@ -158,6 +158,39 @@ spec:
             name: genai-pgvector-credentials
       - name: OGX_CONFIG_DIR
         value: /opt/app-root/src/.ogx/distributions/rh/
+      # Env read by the RHOAI 3.5 base config (com.ogx.config.config.yaml label): inference via VLLM_URL,
+      # embeddings via the bge-m3 ISVC this demo deploys (inline sentence-transformers is stripped from
+      # the image), kv/sql stores via POSTGRES_* (unset -> pydantic "db/user Input should be a valid
+      # string"), pgvector provider via ENABLE_PGVECTOR. Verified 2026-12-03, RHOAI 3.5 on OCP 4.22.
+      - name: VLLM_URL
+        value: "${OGX_VLLM_URL}"
+      - name: VLLM_REFRESH_MODELS
+        value: "true"
+      - name: VLLM_EMBEDDING_URL
+        value: "http://bge-m3-predictor.${NAMESPACE}.svc.cluster.local/v1"
+      - name: VLLM_EMBEDDING_TLS_VERIFY
+        value: "false"
+      - name: EMBEDDING_MODEL
+        value: bge-m3
+      - name: EMBEDDING_PROVIDER_MODEL_ID
+        value: bge-m3
+      - name: EMBEDDING_DIMENSION
+        value: "1024"
+      - name: ENABLE_PGVECTOR
+        value: "true"
+      - name: POSTGRES_HOST
+        value: "genai-pgvector.${NAMESPACE}.svc.cluster.local"
+      - name: POSTGRES_PORT
+        value: "5432"
+      - name: POSTGRES_DB
+        value: vectordb
+      - name: POSTGRES_USER
+        value: vectoruser
+      - name: POSTGRES_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            key: password
+            name: genai-pgvector-credentials
     replicas: 1
     resources:
       limits:
