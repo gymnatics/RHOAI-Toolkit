@@ -2,7 +2,8 @@
 ################################################################################
 # toolkit-ops check library (sourced by every check-*.sh)
 #
-# All checks are READ-ONLY: they only run `oc get/describe/auth can-i/exec ls|env|curl`.
+# All checks are READ-ONLY: they only run `oc get/describe/auth can-i/exec ls|env|curl`,
+# and with check-infra.sh --rosa only `rosa whoami/describe/list/version`.
 # Anything that mutates the cluster lives behind an explicit flag documented in SKILL.md.
 #
 # Result model: record <area> <id> <PASS|WARN|FAIL|SKIP|INFO> <message> [hint]

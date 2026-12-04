@@ -41,6 +41,9 @@ help:
 	@echo "  make gpu-machineset-spot   Create GPU MachineSet with spot instances"
 	@echo "  make gpu-machinepool       Create GPU machine pool on ROSA (CLUSTER=<name> INSTANCE_TYPE=<type>)"
 	@echo ""
+	@echo -e "$(YELLOW)Testing:$(NC)"
+	@echo "  make test                  Run offline unit tests + toolkit-ops tests (no cluster needed)"
+	@echo ""
 	@echo -e "$(YELLOW)Model Management:$(NC)"
 	@echo "  make download-model        Download model from HuggingFace"
 	@echo "                             MODE=s3|pvc MODEL=<hf-repo>"
@@ -160,6 +163,10 @@ gpu-machineset-spot:
 .PHONY: gpu-machinepool
 gpu-machinepool:
 	@$(BASE)/scripts/create-gpu-machinepool.sh $(if $(CLUSTER),--cluster $(CLUSTER),) $(if $(INSTANCE_TYPE),--instance-type $(INSTANCE_TYPE),)
+
+.PHONY: test
+test:
+	@bash $(BASE)/tests/unit/run-unit-tests.sh && bash $(BASE)/.claude/skills/toolkit-ops/tests/run-tests.sh
 
 # =============================================================================
 # Model Management

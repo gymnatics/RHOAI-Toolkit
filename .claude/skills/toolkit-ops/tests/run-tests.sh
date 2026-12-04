@@ -30,7 +30,28 @@ case "$url" in
   *) echo -n 000; exit 7 ;;
 esac
 EOF
-chmod +x "$WORK/bin/oc" "$WORK/bin/curl"
+# fake rosa: logs every call to $WORK/rosa.log, answers whoami/describe/list/version from small inline JSON,
+# and returns 99 for any other verb (a real create/edit/delete can never succeed here)
+cat > "$WORK/bin/rosa" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$ROSA_FAKE_LOG"
+case "${1:-}" in
+  whoami)  echo "OCM Account Email: tester@example.test"; exit 0 ;;
+  version) echo "1.2.0"; exit 0 ;;
+  describe) echo '{"name":"rosa-hcp-test","hypershift":{"enabled":true},"api":{"url":"https://api.rosa-hcp-test.mock.test:443"}}'; exit 0 ;;
+  list)
+    case "${2:-}" in
+      clusters)     echo '[{"name":"rosa-hcp-test","external_id":"00000000-0000-0000-0000-000000000000","hypershift":{"enabled":true}}]' ;;
+      idps)         echo '[{"name":"htpasswd-test","type":"htpasswd"}]' ;;
+      machinepools) echo '[{"id":"workers-0","aws_node_pool":{"instance_type":"m5.xlarge"},"replicas":2},{"id":"gpu-pool","aws_node_pool":{"instance_type":"g5.2xlarge"},"replicas":1,"taints":[{"key":"nvidia.com/gpu","value":"","effect":"NoSchedule"}]}]' ;;
+      *) exit 99 ;;
+    esac
+    exit 0 ;;
+  *) exit 99 ;;
+esac
+EOF
+chmod +x "$WORK/bin/oc" "$WORK/bin/curl" "$WORK/bin/rosa"
+export ROSA_FAKE_LOG="$WORK/rosa.log"; : > "$ROSA_FAKE_LOG"
 export PATH="$WORK/bin:$PATH" MOCK_OC_FIXTURE="$WORK/fixture.json" MOCK_OC_LOG="$WORK/oc.log"
 
 pass=0; fail=0
@@ -174,6 +195,62 @@ for pair in "fixture.json:ocp-aws" "fixture-hcp.json:rosa-hcp"; do
     got=$(MOCK_OC_FIXTURE="$WORK/${pair%%:*}" bash -c "source '$REPO_ROOT/lib/utils/platform-detect.sh'; detect_platform" 2>/dev/null)
     if [ "$got" = "${pair##*:}" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "  FAIL: platform ${pair%%:*} expected ${pair##*:}, got '$got'"; fi
 done
+
+# --- HCP platform: checks adapt to ROSA HCP (no IdPs on oauth/cluster, no MachineSets) ---
+MOCK_OC_FIXTURE="$WORK/fixture-hcp.json" run infra-hcp check-infra.sh
+expect "$WORK/infra-hcp.tsv" infra platform INFO
+grep -q 'Platform: rosa-hcp' "$WORK/infra-hcp.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: platform row does not say rosa-hcp"; }
+expect "$WORK/infra-hcp.tsv" infra identity-provider INFO
+expect "$WORK/infra-hcp.tsv" infra cluster-user PASS
+expect "$WORK/infra-hcp.tsv" infra gpu-allocatable PASS
+
+# small HCP variant: too few workers and no GPU node (inline, like fixture-stopped above)
+python3 -I - "$WORK/fixture-hcp.json" "$WORK/fixture-hcp-small.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+f["resources"] = [r for r in f["resources"]
+                  if not (r["kind"] == "Node" and r["metadata"]["name"] in ("gpu-0", "gpu-1", "worker-1"))]
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-hcp-small.json" run infra-hcp-small check-infra.sh
+expect "$WORK/infra-hcp-small.tsv" infra capacity FAIL
+awk -F'\t' '$2=="capacity" && $3=="FAIL" && $5 ~ /rosa edit machinepool/' "$WORK/infra-hcp-small.tsv" | grep -q . \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: HCP capacity hint lacks 'rosa edit machinepool'"; }
+expect "$WORK/infra-hcp-small.tsv" infra gpu-allocatable WARN
+awk -F'\t' '$2=="gpu-allocatable" && $5 ~ /create-gpu-machinepool\.sh/' "$WORK/infra-hcp-small.tsv" | grep -q . \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: HCP gpu hint lacks create-gpu-machinepool.sh"; }
+
+# regression: base (self-managed) fixture keeps the in-cluster IdP check (results of the earlier base run)
+expect "$WORK/infra.tsv" infra platform INFO
+expect "$WORK/infra.tsv" infra identity-provider PASS
+grep -q 'Platform: ocp-aws' "$WORK/infra.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: base fixture platform row does not say ocp-aws"; }
+
+# Without --rosa no check (single scripts or run-all) may have called rosa at all
+if [ ! -s "$ROSA_FAKE_LOG" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "  FAIL: rosa called without --rosa: $(head -3 "$ROSA_FAKE_LOG")"; fi
+
+# check-infra.sh --rosa (read-only OCM checks) on the HCP fixture
+ROSA_CLUSTER_NAME=rosa-hcp-test MOCK_OC_FIXTURE="$WORK/fixture-hcp.json" run infra-rosa check-infra.sh --rosa
+expect "$WORK/infra-rosa.tsv" infra rosa-cli PASS
+expect "$WORK/infra-rosa.tsv" infra rosa-cluster PASS
+expect "$WORK/infra-rosa.tsv" infra rosa-idps PASS
+expect "$WORK/infra-rosa.tsv" infra rosa-machinepools INFO
+# run-all passes --rosa to the infra phase only
+export TOOLKIT_OPS_RESULTS="$WORK/all-rosa.tsv"; : > "$TOOLKIT_OPS_RESULTS"
+ROSA_CLUSTER_NAME=rosa-hcp-test MOCK_OC_FIXTURE="$WORK/fixture-hcp.json" bash "$C/run-all.sh" --quiet --phases infra --rosa > "$WORK/all-rosa.out" 2>&1
+expect "$WORK/all-rosa.tsv" infra rosa-cluster PASS
+
+# Safety: rosa.log only holds whoami|describe|list|version lines (the fake answers 99 to anything else)
+if [ -s "$ROSA_FAKE_LOG" ] && ! grep -vE '^(whoami|describe|list|version)( |$)' "$ROSA_FAKE_LOG" | grep -q .; then
+    pass=$((pass+1))
+else
+    fail=$((fail+1)); echo "  FAIL: rosa.log empty or has non read-only verbs:"; grep -vE '^(whoami|describe|list|version)( |$)' "$ROSA_FAKE_LOG"
+fi
+# ...and the new runs also issued no mutating oc verbs
+if grep -E '^(apply|create|delete|patch|label|annotate|scale|rollout|set|adm|replace|edit) ' "$WORK/oc.log"; then
+    fail=$((fail+1)); echo "  FAIL: mutating oc command attempted by HCP/rosa runs"
+else
+    pass=$((pass+1))
+fi
 
 echo ""
 echo "Assertions: $pass passed, $fail failed   (work dir: $WORK)"

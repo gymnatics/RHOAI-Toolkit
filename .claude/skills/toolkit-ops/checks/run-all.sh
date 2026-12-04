@@ -3,16 +3,17 @@
 # run-all.sh -- run toolkit-ops checks end to end (read-only unless --execute is passed through)
 #
 # Usage: run-all.sh [--phases infra,platform,serving,maas,demos,notebooks] [--demo NAME[,NAME]]
-#                   [--execute] [--force] [--report FILE.md] [--json]
+#                   [--execute] [--force] [--report FILE.md] [--json] [--rosa]
 #   --phases   subset/order of phases (default: all, in the order above)
 #   --demo     limit demos + notebooks phases to these demos
 #   --execute  passed to check-notebooks.sh (RUNS NOTEBOOK CODE; ask the user first)
+#   --rosa     passed to the infra phase only: read-only OCM checks (rosa whoami/describe/list)
 #   --report   also write a Markdown report (e.g. docs/test-reports/toolkit-ops-YYYY-MM-DD.md)
 ################################################################################
 D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$D/lib.sh"
 ops_parse_common_flags "$@"
-PHASES="infra,platform,serving,maas,demos,notebooks"; DEMO=""; NB_EXTRA=(); REPORT=""
+PHASES="infra,platform,serving,maas,demos,notebooks"; DEMO=""; NB_EXTRA=(); REPORT=""; INFRA_EXTRA=()
 set -- "${OPS_ARGS[@]}"
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -20,6 +21,7 @@ while [[ $# -gt 0 ]]; do
         --demo) DEMO="$2"; shift 2 ;;
         --execute|--force) NB_EXTRA+=("$1"); shift ;;
         --report) REPORT="$2"; shift 2 ;;
+        --rosa) INFRA_EXTRA+=("$1"); shift ;;
         *) shift ;;
     esac
 done
@@ -29,7 +31,7 @@ quiet=(); $OPS_QUIET && quiet=(--quiet)
 for phase in ${PHASES//,/ }; do
     args=("${quiet[@]}" --timeout "$OPS_TIMEOUT")
     case "$phase" in
-        infra)     bash "$D/check-infra.sh" "${args[@]}" ;;
+        infra)     bash "$D/check-infra.sh" "${args[@]}" "${INFRA_EXTRA[@]}" ;;
         platform)  bash "$D/check-platform.sh" "${args[@]}" ;;
         serving)   bash "$D/check-serving.sh" "${args[@]}" ;;
         maas)      bash "$D/check-maas.sh" "${args[@]}" ;;
