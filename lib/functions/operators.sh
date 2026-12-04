@@ -73,7 +73,11 @@ install_gpu_operator() {
             echo "  oc apply -f $_OPERATORS_LIB_DIR/lib/manifests/operators/gpu-clusterpolicy.yaml"
             echo ""
             print_info "Or the ClusterPolicy will be auto-created when you run:"
-            echo "  ./scripts/create-gpu-machineset.sh"
+            if type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+                echo "  ./scripts/create-gpu-machinepool.sh   # ROSA: GPU nodes come from machine pools"
+            else
+                echo "  ./scripts/create-gpu-machineset.sh"
+            fi
         fi
     else
         print_success "GPU ClusterPolicy already exists"

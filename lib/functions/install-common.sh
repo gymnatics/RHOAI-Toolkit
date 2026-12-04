@@ -112,6 +112,38 @@ get_cluster_domain() {
     print_info "Cluster domain: $CLUSTER_DOMAIN"
 }
 
+# Detect the platform (self-managed OCP vs ROSA / hosted control plane) and set
+# installer defaults that do not apply there. Requires lib/utils/platform-detect.sh.
+# Sets: SKIP_NODE_SCALING, SKIP_ADMIN_USER (true on ROSA / HCP; unchanged otherwise)
+apply_platform_defaults() {
+    # platform-detect.sh is sourced with '|| true'; without it keep today's behaviour
+    type detect_platform >/dev/null 2>&1 || return 0
+    detect_platform >/dev/null || true
+    print_info "Platform: $(platform_describe)"
+
+    if is_rosa_cluster || is_hcp_cluster; then
+        local rosa_cluster="${ROSA_CLUSTER_NAME:-<cluster-name>}"
+
+        SKIP_NODE_SCALING=true
+        print_info "Node scaling skipped: machine sets cannot be modified on ROSA (and hosted control planes have none)."
+        print_info "  Scale worker capacity with machine pools (ROSA docs: Cluster administration, Managing compute nodes using machine pools):"
+        print_info "    rosa list machinepools -c $rosa_cluster"
+        print_info "    rosa edit machinepool -c $rosa_cluster <pool> --replicas N"
+        print_info "  GPU pools: scripts/create-gpu-machinepool.sh --cluster $rosa_cluster --instance-type <type> --replicas N --apply"
+
+        SKIP_ADMIN_USER=true
+        print_info "Admin user creation skipped: identity providers are managed through OCM on ROSA, not by editing oauth/cluster."
+        print_info "  Create a cluster-admin or an IdP with:"
+        print_info "    rosa create admin -c $rosa_cluster"
+        print_info "    rosa create idp -c $rosa_cluster --type htpasswd ..."
+        print_info "  Or create demo users as an htpasswd IdP: scripts/setup-users.sh --rosa-cluster $rosa_cluster"
+        if [ "${CREATE_ADMIN_USER:-}" = "yes" ]; then
+            print_warning "CREATE_ADMIN_USER=yes is ignored on ROSA / hosted control plane clusters."
+        fi
+    fi
+    return 0
+}
+
 retry_with_api_wait() {
     local max_retries=${1:-3}
     shift
@@ -501,7 +533,7 @@ EOF
     local elapsed=0
     while [ $elapsed -lt 60 ]; do
         local mon_avail
-        mon_avail=$(oc get uiplugin monitoring -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null)
+        mon_avail=$(oc get uiplugin monitoring -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null) || true
         if [ "$mon_avail" = "True" ]; then
             print_success "UIPlugins ready (dashboards + monitoring with Perses)"
             return 0
@@ -601,11 +633,15 @@ create_gateway_tls_secret() {
     # Strategy 0: If no ClusterIssuer exists, try to set up TLS automatically
     local issuer
     issuer=$(oc get clusterissuers -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-    if [ -z "$issuer" ] && [ -f "$ROOT_DIR/scripts/setup-letsencrypt-tls.sh" ]; then
+    if [ -z "$issuer" ] && ! { type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; } && [ -f "$ROOT_DIR/scripts/setup-letsencrypt-tls.sh" ]; then
         print_info "No ClusterIssuer found. Running Let's Encrypt TLS setup..."
         "$ROOT_DIR/scripts/setup-letsencrypt-tls.sh" letsencrypt 2>/dev/null || \
             "$ROOT_DIR/scripts/setup-letsencrypt-tls.sh" selfsigned 2>/dev/null || true
         issuer=$(oc get clusterissuers -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    fi
+
+    if [ -z "$issuer" ] && type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+        print_info "ROSA: *.openshiftapps.com DNS is in Red Hat's account; skipping Let's Encrypt/Route53 and AWS credential lookup."
     fi
 
     # Strategy 1: Use cert-manager Certificate CR if a ClusterIssuer exists
@@ -827,7 +863,7 @@ deploy_grafana_monitoring() {
     fi
 
     local grafana_route
-    grafana_route=$(oc get route grafana -n "$grafana_ns" -o jsonpath='{.spec.host}' 2>/dev/null)
+    grafana_route=$(oc get route grafana -n "$grafana_ns" -o jsonpath='{.spec.host}' 2>/dev/null) || true
 
     if [ -n "$grafana_route" ]; then
         print_step "Configuring Prometheus datasource..."
@@ -878,6 +914,18 @@ deploy_grafana_monitoring() {
     fi
 }
 
+# Append "<user>:<bcrypt hash>" to an htpasswd file when the htpasswd binary is
+# not installed. The password reaches python through the environment (HTPW),
+# never inside the code string, so quotes/backslashes/$(...) in it are inert.
+_htpasswd_add() {
+    local file="$1" user="$2" pass="$3"
+    local hash
+    hash=$(HTPW="$pass" python3 -c "import os, bcrypt; print(bcrypt.hashpw(os.environ['HTPW'].encode(), bcrypt.gensalt()).decode())" 2>/dev/null) || \
+    hash=$(HTPW="$pass" python3 -c "import os, passlib.hash; print(passlib.hash.bcrypt.hash(os.environ['HTPW']))" 2>/dev/null) || \
+    hash=$(openssl passwd -apr1 "${pass}" 2>/dev/null)
+    echo "${user}:${hash}" >> "$file"
+}
+
 setup_demo_users() {
     local num_users="${1:-5}"
     local admin_group="${2:-rhods-admins}"
@@ -886,30 +934,36 @@ setup_demo_users() {
 
     print_step "Setting up ${num_users} demo users with groups '${admin_group}' and '${user_group}'..."
 
-    # Ensure htpasswd is available
-    if ! command -v htpasswd &>/dev/null; then
-        if command -v python3 &>/dev/null; then
-            _htpasswd_add() {
-                local file="$1" user="$2" pass="$3"
-                local hash
-                hash=$(python3 -c "import bcrypt; print(bcrypt.hashpw('${pass}'.encode(), bcrypt.gensalt()).decode())" 2>/dev/null) || \
-                hash=$(python3 -c "import passlib.hash; print(passlib.hash.bcrypt.hash('${pass}'))" 2>/dev/null) || \
-                hash=$(openssl passwd -apr1 "${pass}" 2>/dev/null)
-                echo "${user}:${hash}" >> "$file"
-            }
-        else
-            print_error "htpasswd or python3 required for user creation"
+    # Ensure htpasswd (or python3, used by _htpasswd_add) is available
+    if ! command -v htpasswd &>/dev/null && ! command -v python3 &>/dev/null; then
+        print_error "htpasswd or python3 required for user creation"
+        return 1
+    fi
+
+    # ROSA: identity providers live in OCM, not in oauth/cluster. The users go in as one
+    # htpasswd IdP via `rosa create idp --from-file` (lib/functions/rosa.sh).
+    local rosa_mode=false rosa_idp="${ROSA_IDP_NAME:-rhoai-users}"
+    if type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+        rosa_mode=true
+        if ! type rosa_ensure_htpasswd_idp >/dev/null 2>&1; then
+            print_error "ROSA cluster detected but lib/functions/rosa.sh is not loaded"
             return 1
         fi
+        if ! require_rosa_cli >/dev/null; then
+            print_info "Create the users yourself: rosa create idp -c <cluster> --type htpasswd --name ${rosa_idp} --mapping-method claim --from-file <htpasswd file>"
+            return 1
+        fi
+        rosa_resolve_cluster "${ROSA_CLUSTER_NAME:-}" || return 1
     fi
 
     local tmpdir
     tmpdir=$(mktemp -d)
     local htpasswd_file="${tmpdir}/htpasswd"
     touch "$htpasswd_file"
+    chmod 600 "$htpasswd_file"
 
     # Collect existing htpasswd data if it exists
-    if oc get secret htpasswd-secret -n openshift-config &>/dev/null 2>&1; then
+    if [ "$rosa_mode" != true ] && oc get secret htpasswd-secret -n openshift-config &>/dev/null 2>&1; then
         oc get secret htpasswd-secret -n openshift-config -o jsonpath='{.data.htpasswd}' 2>/dev/null \
             | base64 -d > "$htpasswd_file" 2>/dev/null || true
     fi
@@ -922,7 +976,9 @@ setup_demo_users() {
         if grep -q "^${username}:" "$htpasswd_file" 2>/dev/null; then
             print_info "User '${username}' already exists in htpasswd — skipping"
         else
-            if command -v htpasswd &>/dev/null; then
+            if [ "$rosa_mode" = true ]; then
+                rosa_write_htpasswd_file "$htpasswd_file" "$username" "$password" || { rm -rf "$tmpdir"; return 1; }
+            elif command -v htpasswd &>/dev/null; then
                 htpasswd -bB "$htpasswd_file" "$username" "$password" 2>/dev/null
             else
                 _htpasswd_add "$htpasswd_file" "$username" "$password"
@@ -937,46 +993,50 @@ setup_demo_users() {
         fi
     done
 
-    # Create/update htpasswd secret
-    oc create secret generic htpasswd-secret \
-        --from-file=htpasswd="$htpasswd_file" \
-        -n openshift-config --dry-run=client -o yaml | oc apply -f -
+    if [ "$rosa_mode" = true ]; then
+        rosa_ensure_htpasswd_idp "$rosa_idp" "$htpasswd_file" || { rm -rf "$tmpdir"; return 1; }
+    else
+        # Create/update htpasswd secret
+        oc create secret generic htpasswd-secret \
+            --from-file=htpasswd="$htpasswd_file" \
+            -n openshift-config --dry-run=client -o yaml | oc apply -f -
 
-    # Ensure htpasswd identity provider is configured
-    local has_htpasswd
-    has_htpasswd=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[?(@.name=="htpasswd")].name}' 2>/dev/null || true)
-    if [ -z "$has_htpasswd" ]; then
-        print_step "Adding htpasswd identity provider to OAuth..."
-        oc patch oauth cluster --type=json -p '[{
-            "op": "add",
-            "path": "/spec/identityProviders/-",
-            "value": {
-                "name": "htpasswd",
-                "type": "HTPasswd",
-                "mappingMethod": "claim",
-                "htpasswd": {
-                    "fileData": {
-                        "name": "htpasswd-secret"
+        # Ensure htpasswd identity provider is configured
+        local has_htpasswd
+        has_htpasswd=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[?(@.name=="htpasswd")].name}' 2>/dev/null || true)
+        if [ -z "$has_htpasswd" ]; then
+            print_step "Adding htpasswd identity provider to OAuth..."
+            oc patch oauth cluster --type=json -p '[{
+                "op": "add",
+                "path": "/spec/identityProviders/-",
+                "value": {
+                    "name": "htpasswd",
+                    "type": "HTPasswd",
+                    "mappingMethod": "claim",
+                    "htpasswd": {
+                        "fileData": {
+                            "name": "htpasswd-secret"
+                        }
                     }
                 }
-            }
-        }]' 2>/dev/null || {
-            oc patch oauth cluster --type=merge -p '{
-                "spec": {
-                    "identityProviders": [{
-                        "name": "htpasswd",
-                        "type": "HTPasswd",
-                        "mappingMethod": "claim",
-                        "htpasswd": {
-                            "fileData": {
-                                "name": "htpasswd-secret"
+            }]' 2>/dev/null || {
+                oc patch oauth cluster --type=merge -p '{
+                    "spec": {
+                        "identityProviders": [{
+                            "name": "htpasswd",
+                            "type": "HTPasswd",
+                            "mappingMethod": "claim",
+                            "htpasswd": {
+                                "fileData": {
+                                    "name": "htpasswd-secret"
+                                }
                             }
-                        }
-                    }]
-                }
-            }' 2>/dev/null
-        }
-        print_info "OAuth will restart — users may take 1-2 minutes to become available"
+                        }]
+                    }
+                }' 2>/dev/null
+            }
+            print_info "OAuth will restart — users may take 1-2 minutes to become available"
+        fi
     fi
 
     # Create groups
@@ -1179,7 +1239,7 @@ create_mlflow_server() {
     if oc get deployment postgres -n "$MAAS_INFRA_NS" &>/dev/null; then
         print_info "Using existing PostgreSQL (in $MAAS_INFRA_NS) for MLflow backend..."
         local pg_pod
-        pg_pod=$(oc get pods -n "$MAAS_INFRA_NS" -l app=postgres -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+        pg_pod=$(oc get pods -n "$MAAS_INFRA_NS" -l app=postgres -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
         if [ -n "$pg_pod" ]; then
             oc exec "$pg_pod" -n "$MAAS_INFRA_NS" -- bash -c \
                 'PGPASSWORD=$POSTGRES_PASSWORD psql -U postgres -tc "SELECT 1 FROM pg_database WHERE datname='"'"'mlflow'"'"'" | grep -q 1 || \

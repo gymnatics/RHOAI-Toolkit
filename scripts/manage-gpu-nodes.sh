@@ -47,6 +47,21 @@
 # clusters each have their own). Keep one named profile per cluster
 # (`aws configure --profile <name>`) and pass --profile (or set AWS_PROFILE).
 # The cluster's Machine API credentials cannot be used: they lack ec2:StartInstances.
+#
+# ROSA MODE (--rosa-cluster <name>, or auto when a ROSA cluster is detected):
+#   ROSA has no hibernation or shut-down feature for nodes (ROSA classic
+#   architecture 4 - Tutorials, section 15.1.1.8.4), so the EC2 stop/start path above
+#   must NOT be used; aws is not called at all. GPU "stop" and "start" are machine
+#   pool replica changes through `rosa edit machinepool --replicas N`, which DELETES and
+#   re-creates nodes (ROSA docs, Cluster administration, Ch.5: nodes may be replaced
+#   at any time). Autoscaling pools are refused (change --min-replicas/--max-replicas).
+#   Target pools: --machinepool <name>, else pools with an nvidia.com/gpu taint or
+#   "gpu" in the name. stop remembers each pool's replica count in
+#   ${XDG_STATE_HOME:-$HOME/.local/state}/rhoai-toolkit/rosa-gpu-pools-<cluster>.tsv
+#   and start restores it (--replicas N overrides; default 1 if nothing was saved).
+#   ./scripts/manage-gpu-nodes.sh status --rosa-cluster my-cluster
+#   ./scripts/manage-gpu-nodes.sh stop   --rosa-cluster my-cluster
+#   ./scripts/manage-gpu-nodes.sh start  --rosa-cluster my-cluster [--machinepool gpu-g6e-2xlarge] [--replicas 2]
 ################################################################################
 
 set -uo pipefail
@@ -66,7 +81,7 @@ print_warning() { echo -e "${YELLOW}[WARN] $*${NC}"; }
 print_error()   { echo -e "${RED}[ERROR] $*${NC}"; }
 
 usage() {
-    sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^####/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
 }
 
 ACTION="${1:-}"
@@ -76,6 +91,9 @@ MACHINESET_FILTER=""
 WAIT=true
 TIMEOUT=1800
 RETRY_MINUTES=0
+ROSA_CLUSTER_ARG=""
+MACHINEPOOL_FILTER=""
+REPLICAS_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -84,6 +102,9 @@ while [[ $# -gt 0 ]]; do
         --timeout)     TIMEOUT="$2"; shift 2 ;;
         --profile)     export AWS_PROFILE="$2"; shift 2 ;;
         --retry-minutes) RETRY_MINUTES="$2"; shift 2 ;;
+        --rosa-cluster)  ROSA_CLUSTER_ARG="$2"; shift 2 ;;
+        --machinepool)   MACHINEPOOL_FILTER="$2"; shift 2 ;;
+        --replicas)      REPLICAS_OVERRIDE="$2"; shift 2 ;;
         -h|--help)     usage; exit 0 ;;
         *) print_error "Unknown option: $1"; usage; exit 1 ;;
     esac
@@ -94,7 +115,7 @@ if [[ "$ACTION" != "status" && "$ACTION" != "stop" && "$ACTION" != "start" && "$
     exit 1
 fi
 
-for bin in oc aws jq; do
+for bin in oc jq; do
     if ! command -v "$bin" &>/dev/null; then
         print_error "'$bin' CLI not found. Please install it first."
         exit 1
@@ -104,9 +125,32 @@ if ! oc whoami &>/dev/null; then
     print_error "Not logged in to OpenShift. Run 'oc login' first."
     exit 1
 fi
-if [ "$ACTION" != "cleanup" ] && ! aws sts get-caller-identity &>/dev/null; then
-    print_error "AWS CLI is not authenticated${AWS_PROFILE:+ (profile $AWS_PROFILE)}. Configure credentials for the account hosting this cluster: aws configure --profile <name>, then --profile <name>."
-    exit 1
+
+# Platform: ROSA clusters use machine pool replicas, never EC2 stop/start
+ROSA_MODE=false
+if [ -f "$ROOT_DIR/lib/utils/platform-detect.sh" ]; then
+    source "$ROOT_DIR/lib/utils/platform-detect.sh"
+    detect_platform >/dev/null || true
+    is_rosa_cluster && ROSA_MODE=true
+fi
+[ -n "$ROSA_CLUSTER_ARG" ] && ROSA_MODE=true
+
+if [ "$ROSA_MODE" = true ]; then
+    source "$ROOT_DIR/lib/utils/rosa-cli.sh"
+    source "$ROOT_DIR/lib/functions/rosa.sh"
+    if [ "$ACTION" != "cleanup" ]; then
+        require_rosa_cli >/dev/null || exit 1
+        rosa_resolve_cluster "$ROSA_CLUSTER_ARG" || exit 1
+    fi
+else
+    if ! command -v aws &>/dev/null; then
+        print_error "'aws' CLI not found. Please install it first."
+        exit 1
+    fi
+    if [ "$ACTION" != "cleanup" ] && ! aws sts get-caller-identity &>/dev/null; then
+        print_error "AWS CLI is not authenticated${AWS_PROFILE:+ (profile $AWS_PROFILE)}. Configure credentials for the account hosting this cluster: aws configure --profile <name>, then --profile <name>."
+        exit 1
+    fi
 fi
 
 ################################################################################
@@ -385,6 +429,174 @@ verify_aws_account() {
         exit 1
     fi
 }
+
+################################################################################
+# ROSA mode: machine pool replicas (no aws calls, no EC2 stop/start)
+################################################################################
+ROSA_STATE_FILE=""
+rosa_state_file() {
+    [ -n "$ROSA_STATE_FILE" ] && return 0
+    ROSA_STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/rhoai-toolkit/rosa-gpu-pools-${ROSA_CLUSTER_NAME}.tsv"
+}
+
+# TSV: pool<TAB>replicas<TAB>autoscaling(true|false)<TAB>toolkit-label(true|false)
+rosa_target_pools() {
+    local json
+    json=$(rosa_list_machinepools_json) || json=""
+    if [ -z "$json" ]; then
+        print_error "Could not list machine pools for '$ROSA_CLUSTER_NAME'"
+        return 1
+    fi
+    echo "$json" | jq -r --arg want "$MACHINEPOOL_FILTER" '.[]
+        | select(if $want != "" then .id == $want
+                 else ((((.taints // []) | map(select(.key == "nvidia.com/gpu")) | length) > 0) or (.id | test("gpu"; "i"))) end)
+        | [.id, ((.replicas // 0) | tostring), (if .autoscaling then "true" else "false" end),
+           (if (((.labels // {})["rhoai-toolkit/machinepool"] // "") == .id) then "true" else "false" end)]
+        | @tsv'
+}
+
+rosa_saved_replicas() {
+    rosa_state_file
+    [ -f "$ROSA_STATE_FILE" ] || return 0
+    awk -F'\t' -v p="$1" '$1 == p { print $2 }' "$ROSA_STATE_FILE" | tail -1
+}
+
+rosa_save_replicas() {
+    local pool="$1" n="$2" dir tmp
+    rosa_state_file
+    dir=$(dirname "$ROSA_STATE_FILE")
+    (umask 077; mkdir -p "$dir") || return 1
+    tmp="${ROSA_STATE_FILE}.tmp.$$"
+    if [ -f "$ROSA_STATE_FILE" ]; then
+        awk -F'\t' -v p="$pool" '$1 != p' "$ROSA_STATE_FILE" > "$tmp" || true
+    else
+        : > "$tmp"
+    fi
+    printf '%s\t%s\n' "$pool" "$n" >> "$tmp"
+    mv "$tmp" "$ROSA_STATE_FILE"
+}
+
+rosa_do_status() {
+    print_header "GPU machine pools on ROSA cluster $ROSA_CLUSTER_NAME"
+    echo "Pools (name, instance type, replicas, autoscaling, taints, gpu taint):"
+    rosa_mp_tsv | sed 's/^/  /'
+    local pools pool replicas auto labeled
+    pools=$(rosa_target_pools) || return 1
+    if [ -z "$pools" ]; then
+        print_warning "No GPU machine pools found (nvidia.com/gpu taint or 'gpu' in the name; use --machinepool <name>)"
+        return 0
+    fi
+    while IFS=$'\t' read -r pool replicas auto labeled; do
+        [ -z "$pool" ] && continue
+        echo ""
+        print_info "Pool $pool: replicas=$replicas autoscaling=$auto"
+        oc get nodes -l "rhoai-toolkit/machinepool=${pool}" 2>/dev/null || true
+    done <<< "$pools"
+}
+
+rosa_do_stop() {
+    print_header "Scaling GPU machine pools to 0 on $ROSA_CLUSTER_NAME (ROSA has no node hibernation; nodes are deleted)"
+    local pools pool replicas auto labeled failed=0
+    pools=$(rosa_target_pools) || return 1
+    if [ -z "$pools" ]; then
+        print_warning "No GPU machine pools found."
+        return 0
+    fi
+    while IFS=$'\t' read -r pool replicas auto labeled; do
+        [ -z "$pool" ] && continue
+        if [ "$auto" = "true" ]; then
+            print_error "Pool '$pool' uses autoscaling; refusing. Change the range: rosa edit machinepool -c $ROSA_CLUSTER_NAME $pool --min-replicas N --max-replicas M"
+            failed=1
+            continue
+        fi
+        if [ "$replicas" -gt 0 ] 2>/dev/null; then
+            rosa_save_replicas "$pool" "$replicas" || print_warning "Could not save replica count for '$pool'"
+        fi
+        rosa_scale_machinepool "$pool" 0 || failed=1
+    done <<< "$pools"
+    rosa_state_file
+    [ -f "$ROSA_STATE_FILE" ] && print_info "Saved replica counts: $ROSA_STATE_FILE"
+    return $failed
+}
+
+# Poll until the pool has $2 replicas. Labelled pools: Ready nodes via oc; others: rosa describe.
+rosa_wait_pool() {
+    local pool="$1" want="$2" labeled="$3" elapsed=0 have
+    print_step "Waiting for pool $pool to reach $want replica(s) (timeout ${TIMEOUT}s)..."
+    while [ $elapsed -lt "$TIMEOUT" ]; do
+        if [ "$labeled" = "true" ]; then
+            have=$(oc get nodes -l "rhoai-toolkit/machinepool=${pool}" -o json 2>/dev/null \
+                | jq -r '[.items[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length' 2>/dev/null) || have=0
+        else
+            have=$(timeout_cmd "${ROSA_TIMEOUT:-60}" rosa describe machinepool -c "$ROSA_CLUSTER_NAME" "$pool" -o json 2>/dev/null \
+                | jq -r '(.status.current_replicas // .current_replicas // 0)' 2>/dev/null) || have=0
+        fi
+        [ -z "$have" ] && have=0
+        if [ "$have" -ge "$want" ] 2>/dev/null; then
+            print_success "Pool $pool has $have of $want replica(s)"
+            return 0
+        fi
+        sleep 15
+        elapsed=$((elapsed + 15))
+        echo "   ...waited ${elapsed}s ($have of $want)"
+    done
+    print_warning "Timeout waiting for pool $pool (check 'status')"
+    return 1
+}
+
+rosa_do_start() {
+    print_header "Scaling GPU machine pools up on $ROSA_CLUSTER_NAME (new nodes are provisioned; GPU driver init takes a while)"
+    if [ -n "$REPLICAS_OVERRIDE" ] && ! echo "$REPLICAS_OVERRIDE" | grep -Eq '^[0-9]+$'; then
+        print_error "--replicas must be a non-negative integer"
+        return 1
+    fi
+    local pools pool replicas auto labeled n saved failed=0
+    local waits=""
+    pools=$(rosa_target_pools) || return 1
+    if [ -z "$pools" ]; then
+        print_warning "No GPU machine pools found."
+        return 0
+    fi
+    while IFS=$'\t' read -r pool replicas auto labeled; do
+        [ -z "$pool" ] && continue
+        if [ "$auto" = "true" ]; then
+            print_error "Pool '$pool' uses autoscaling; refusing. Change the range: rosa edit machinepool -c $ROSA_CLUSTER_NAME $pool --min-replicas N --max-replicas M"
+            failed=1
+            continue
+        fi
+        if [ -n "$REPLICAS_OVERRIDE" ]; then
+            n="$REPLICAS_OVERRIDE"
+        else
+            saved=$(rosa_saved_replicas "$pool")
+            n="${saved:-1}"
+        fi
+        if rosa_scale_machinepool "$pool" "$n"; then
+            waits="${waits}${pool}"$'\t'"${n}"$'\t'"${labeled}"$'\n'
+        else
+            failed=1
+        fi
+    done <<< "$pools"
+
+    if [ "$WAIT" = true ] && [ -n "$waits" ]; then
+        local wpool wn wl
+        while IFS=$'\t' read -r wpool wn wl; do
+            [ -z "$wpool" ] && continue
+            [ "$wn" -gt 0 ] 2>/dev/null || continue
+            rosa_wait_pool "$wpool" "$wn" "$wl" || failed=1
+        done <<< "$waits"
+    fi
+    return $failed
+}
+
+if [ "$ROSA_MODE" = true ]; then
+    case "$ACTION" in
+        status)  rosa_do_status; exit $? ;;
+        stop)    rosa_do_stop; exit $? ;;
+        start)   rosa_do_start; exit $? ;;
+        cleanup) cleanup_stale_gpu_pods; exit 0 ;;
+    esac
+fi
+
 [ "$ACTION" != "cleanup" ] && verify_aws_account
 
 case "$ACTION" in

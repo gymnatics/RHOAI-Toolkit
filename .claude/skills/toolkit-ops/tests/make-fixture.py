@@ -62,7 +62,9 @@ R += [{"kind": "ClusterVersion", "metadata": meta("version"),
       {"kind": "OAuth", "metadata": meta("cluster"), "spec": {"identityProviders": [{"name": "htpasswd"}]}},
       {"kind": "StorageClass", "metadata": meta("gp3-csi", annotations={"storageclass.kubernetes.io/is-default-class": "true"})},
       {"kind": "ConfigMap", "metadata": meta("cluster-monitoring-config", "openshift-monitoring"), "data": {"config.yaml": "enableUserWorkload: true\n"}},
-      {"kind": "Ingress", "metadata": meta("cluster"), "spec": {"domain": "apps.mock.test"}}]
+      {"kind": "Ingress", "metadata": meta("cluster"), "spec": {"domain": "apps.mock.test"}},
+      {"kind": "Infrastructure", "metadata": meta("cluster"),
+       "status": {"controlPlaneTopology": "HighlyAvailable", "platformStatus": {"type": "AWS"}}}]
 for n in ["redhat-ods-operator", "redhat-ods-applications", "redhat-ai-gateway-infra", "openshift-ingress",
           "kuadrant-system", "models-as-a-service", "open-webui", "seaweedfs", "openshift-monitoring"]:
     R.append(ns(n))
@@ -176,3 +178,14 @@ fixture = {
 }
 json.dump(fixture, open(sys.argv[1] if len(sys.argv) > 1 else "fixture-35.json", "w"), indent=1)
 print(f"{len(R)} resources")
+
+# Optional 2nd arg "hcp": ROSA HCP variant (External control plane, no IdPs, no Machine objects)
+if len(sys.argv) > 2 and sys.argv[2] == "hcp":
+    for o in R:
+        if o["kind"] == "Infrastructure":
+            o["status"]["controlPlaneTopology"] = "External"
+        elif o["kind"] == "OAuth":
+            o["spec"] = {}
+    fixture["resources"] = [o for o in R if o["kind"] not in ("Machine", "MachineSet")]
+    fixture["whoami"] = "cluster-admin"
+    json.dump(fixture, open(sys.argv[1], "w"), indent=1)

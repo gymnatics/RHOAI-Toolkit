@@ -157,6 +157,32 @@ fi
 print_success "Connected to cluster: $(oc whoami --show-server)"
 echo ""
 
+# ROSA: machine sets are service-managed and cannot be modified; use machine pools instead
+# (ROSA docs: Cluster administration, Ch.5 "Managing compute nodes using machine pools").
+# Checked before CLUSTER_ID is read (it is empty on hosted control planes).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$SCRIPT_DIR/../lib/utils/platform-detect.sh" ]; then
+    source "$SCRIPT_DIR/../lib/utils/platform-detect.sh"
+    if is_rosa_cluster; then
+        print_warning "ROSA cluster detected: machine sets cannot be modified on ROSA. Using machine pools via scripts/create-gpu-machinepool.sh."
+        if [ -n "$CLI_SPOT_MAX_PRICE" ] || [ -n "$CLI_VOLUME_SIZE" ]; then
+            print_error "--spot-max-price and --volume-size do not map to a ROSA machine pool here."
+            print_info "Use scripts/create-gpu-machinepool.sh directly (--disk-size is supported; spot has no max-price option)."
+            exit 1
+        fi
+        ROSA_MP_ARGS=()
+        [ -n "$CLI_INSTANCE_TYPE" ] && ROSA_MP_ARGS+=(--instance-type "$CLI_INSTANCE_TYPE")
+        [ -n "$CLI_REPLICAS" ] && ROSA_MP_ARGS+=(--replicas "$CLI_REPLICAS")
+        [ -n "$CLI_AZ" ] && ROSA_MP_ARGS+=(--availability-zone "$CLI_AZ")
+        [ "$CLI_SPOT" = true ] && ROSA_MP_ARGS+=(--spot)
+        [ "$CLI_APPLY" = true ] && ROSA_MP_ARGS+=(--apply)
+        if [ "${#ROSA_MP_ARGS[@]}" -gt 0 ]; then
+            exec "$SCRIPT_DIR/create-gpu-machinepool.sh" "${ROSA_MP_ARGS[@]}"
+        fi
+        exec "$SCRIPT_DIR/create-gpu-machinepool.sh"
+    fi
+fi
+
 # Get existing MachineSet to use as template
 print_info "Fetching existing worker MachineSet as template..."
 EXISTING_MACHINESET=$(oc get machineset -n openshift-machine-api -o name | head -1)

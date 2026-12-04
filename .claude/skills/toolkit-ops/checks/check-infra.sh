@@ -2,8 +2,10 @@
 ################################################################################
 # check-infra.sh -- cluster / infrastructure readiness for RHOAI (read-only)
 #
-# Usage: check-infra.sh [--aws] [--json] [--quiet] [--timeout N]
+# Usage: check-infra.sh [--aws] [--rosa] [--json] [--quiet] [--timeout N]
 #   --aws   also run scripts/check-aws-prerequisites.sh (pre-install AWS account checks)
+#   --rosa  also run read-only OCM checks (rosa whoami/describe/list only; set ROSA_CLUSTER_NAME to pick
+#           the cluster). Without --rosa this script makes no rosa calls at all.
 #
 # Requirements encoded here are from "Installing and uninstalling OpenShift AI Self-Managed 3.5",
 # section 3.1 Requirements (docs.redhat.com, lastModified 2026-11-06) -- see reference/expected-state.md.
@@ -11,7 +13,14 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 ops_parse_common_flags "$@"
 RUN_AWS=false
-for a in "${OPS_ARGS[@]}"; do [ "$a" = "--aws" ] && RUN_AWS=true; done
+RUN_ROSA=false
+for a in "${OPS_ARGS[@]}"; do
+    [ "$a" = "--aws" ] && RUN_AWS=true
+    [ "$a" = "--rosa" ] && RUN_ROSA=true
+done
+# Read-only helpers only (never lib/functions/rosa.sh, which holds the mutating rosa calls)
+source "$OPS_ROOT_DIR/lib/utils/platform-detect.sh"
+$RUN_ROSA && source "$OPS_ROOT_DIR/lib/utils/rosa-cli.sh"
 
 ops_section "Infrastructure checks"
 
@@ -34,6 +43,15 @@ fi
 
 ops_require_cluster || { ops_summary; exit 1; }
 
+# --- platform (self-managed OCP vs ROSA / hosted control planes) ---------------------
+infra_raw="$(k get infrastructure cluster -o jsonpath="$PLATFORM_INFRA_JSONPATH")"
+IFS='|' read -r _topology _ptype _tag <<EOF_PLAT || true
+$infra_raw
+EOF_PLAT
+plat="$(platform_from_fields "$_topology" "$_ptype" "$_tag")"
+record infra platform INFO "Platform: $plat"
+rosa_cluster_hint="${ROSA_CLUSTER_NAME:-<cluster>}"
+
 # --- identity ----------------------------------------------------------------
 user="$(k whoami)"
 if [ "$user" = "kube:admin" ]; then
@@ -51,7 +69,14 @@ idp_count="$(kjq '.spec.identityProviders // [] | length' oauth cluster)"
 if [ "${idp_count:-0}" -gt 0 ]; then
     record infra identity-provider PASS "$idp_count identity provider(s) configured"
 else
-    record infra identity-provider FAIL "No identity provider on oauth/cluster" "Required for RHOAI auth: scripts/setup-users.sh (htpasswd)"
+    case "$plat" in
+        rosa-hcp|hcp-other)
+            record infra identity-provider INFO "Identity providers are managed outside the cluster on HCP (OCM)" "rosa list idps -c $rosa_cluster_hint"
+            ;;
+        *)
+            record infra identity-provider FAIL "No identity provider on oauth/cluster" "Required for RHOAI auth: scripts/setup-users.sh (htpasswd)"
+            ;;
+    esac
 fi
 
 # --- OpenShift version / health ---------------------------------------------
@@ -115,7 +140,15 @@ if [ "$node_count" -eq 1 ]; then
 elif [ "${big_workers:-0}" -ge 2 ]; then
     record infra capacity PASS "$big_workers worker(s) with >= 8 CPU / 32 GiB"
 else
-    record infra capacity FAIL "Only ${big_workers:-0} worker(s) with >= 8 CPU / 32 GiB (need 2)" "Scale a MachineSet: oc scale machineset <name> -n openshift-machine-api --replicas=N"
+    case "$plat" in
+        rosa-*)
+            record infra capacity FAIL "Only ${big_workers:-0} worker(s) with >= 8 CPU / 32 GiB (need 2)" \
+                "ROSA machine sets are not modifiable; scale a machine pool: rosa list machinepools -c $rosa_cluster_hint; rosa edit machinepool -c $rosa_cluster_hint <pool> --replicas N"
+            ;;
+        *)
+            record infra capacity FAIL "Only ${big_workers:-0} worker(s) with >= 8 CPU / 32 GiB (need 2)" "Scale a MachineSet: oc scale machineset <name> -n openshift-machine-api --replicas=N"
+            ;;
+    esac
 fi
 
 # --- GPU ----------------------------------------------------------------------
@@ -130,7 +163,15 @@ elif [ "${gpu_labelled:-0}" -gt 0 ]; then
 elif [ -n "$gpu_ms" ]; then
     record infra gpu-allocatable WARN "No GPU nodes running (GPU MachineSets: $gpu_ms)" "scripts/manage-gpu-nodes.sh start, or oc scale machineset"
 else
-    record infra gpu-allocatable WARN "No GPU nodes / GPU MachineSets" "GPU demos will not run: scripts/create-gpu-machineset.sh"
+    case "$plat" in
+        rosa-*)
+            record infra gpu-allocatable WARN "No GPU nodes / GPU machine pools" \
+                "GPU demos will not run: scripts/create-gpu-machinepool.sh; existing pool: scripts/manage-gpu-nodes.sh start --rosa-cluster $rosa_cluster_hint (or rosa edit machinepool -c $rosa_cluster_hint <pool> --replicas N)"
+            ;;
+        *)
+            record infra gpu-allocatable WARN "No GPU nodes / GPU MachineSets" "GPU demos will not run: scripts/create-gpu-machineset.sh"
+            ;;
+    esac
 fi
 if [ -n "$gpu_nodes" ]; then
     untainted="$(echo "$nodes_json" | jq -r '[.items[] | select((.status.allocatable["nvidia.com/gpu"] // "0") != "0") | select(([.spec.taints[]? | select(.key=="nvidia.com/gpu")] | length) == 0) | .metadata.name] | join(",")')"
@@ -182,6 +223,51 @@ if [ "${uwm:-0}" -gt 0 ]; then
     record infra user-workload-monitoring PASS "User Workload Monitoring enabled"
 else
     record infra user-workload-monitoring WARN "User Workload Monitoring not enabled" "Required for MaaS and llm-d metrics: lib/manifests/monitoring/ (applied by install-rhoai-35.sh)"
+fi
+
+# --- ROSA / OCM (opt-in, read-only: rosa whoami | describe | list) -------------------------
+if $RUN_ROSA; then
+    if rosa_whoami_out="$(require_rosa_cli 2>&1)"; then
+        record infra rosa-cli PASS "rosa CLI logged in"
+        if rosa_resolve_cluster "${ROSA_CLUSTER_NAME:-}" >/dev/null 2>&1; then
+            if [ "$ROSA_CLUSTER_IS_HCP" = "true" ] && [ "$plat" != "rosa-hcp" ]; then
+                record infra rosa-cluster WARN "OCM cluster '$ROSA_CLUSTER_NAME' is HCP but in-cluster detection says '$plat'" "Check TOOLKIT_PLATFORM / ROSA_CLUSTER_NAME"
+            elif [ "$ROSA_CLUSTER_IS_HCP" != "true" ] && [ "$plat" = "rosa-hcp" ]; then
+                record infra rosa-cluster WARN "OCM cluster '$ROSA_CLUSTER_NAME' is not HCP but in-cluster detection says rosa-hcp" "Check ROSA_CLUSTER_NAME points at this cluster"
+            else
+                record infra rosa-cluster PASS "OCM cluster $ROSA_CLUSTER_NAME (HCP: $ROSA_CLUSTER_IS_HCP)"
+            fi
+
+            idp_n="$(timeout_cmd "${ROSA_TIMEOUT:-60}" rosa list idps -c "$ROSA_CLUSTER_NAME" -o json 2>/dev/null </dev/null | jq -r 'length' 2>/dev/null)"
+            if [ "${idp_n:-0}" -gt 0 ] 2>/dev/null; then
+                record infra rosa-idps PASS "$idp_n identity provider(s) in OCM"
+            else
+                record infra rosa-idps FAIL "No identity provider on $ROSA_CLUSTER_NAME in OCM" "scripts/setup-users.sh --rosa-cluster $ROSA_CLUSTER_NAME (htpasswd for demos; use OIDC/LDAP/GitHub beyond demos)"
+            fi
+
+            mp_json="$(rosa_list_machinepools_json "$ROSA_CLUSTER_NAME" </dev/null)"
+            if [ -z "$mp_json" ]; then
+                record infra rosa-machinepools WARN "Could not list machine pools for $ROSA_CLUSTER_NAME" "rosa list machinepools -c $ROSA_CLUSTER_NAME"
+            else
+                mp_tsv="$(rosa_mp_tsv "$mp_json")"
+                mp_summary="$(echo "$mp_tsv" | awk -F'\t' 'NF{printf "%s%s(%s x%s)", (n++?", ":""), $1, $2, ($4=="-"?$3:"auto "$4)}')"
+                mp_count="$(echo "$mp_tsv" | awk 'NF' | wc -l | tr -d ' ')"
+                mp_warn=""
+                mp_untainted_gpu="$(echo "$mp_tsv" | awk -F'\t' 'NF && $2 ~ /^(g|p)[0-9]/ && $6=="false"{printf "%s ", $1}')"
+                [ -n "$mp_untainted_gpu" ] && mp_warn="GPU pool(s) without nvidia.com/gpu taint: ${mp_untainted_gpu% }. "
+                rosa_untainted_pool_with_min_replicas 2 "$mp_json" || mp_warn="${mp_warn}No untainted pool with >= 2 replicas (new/tainted pools cannot be created or deleted). "
+                if [ -n "$mp_warn" ]; then
+                    record infra rosa-machinepools WARN "${mp_warn}Pools ($mp_count): $mp_summary" "rosa edit machinepool -c $ROSA_CLUSTER_NAME <pool> --replicas N; ROSA docs: Cluster administration, Managing compute nodes using machine pools"
+                else
+                    record infra rosa-machinepools INFO "$mp_count machine pool(s): $mp_summary"
+                fi
+            fi
+        else
+            record infra rosa-cluster FAIL "Could not resolve the ROSA cluster in OCM" "Set ROSA_CLUSTER_NAME=<name>"
+        fi
+    else
+        record infra rosa-cli FAIL "rosa CLI unavailable or not logged in" "rosa login --use-auth-code; install jq"
+    fi
 fi
 
 ops_summary

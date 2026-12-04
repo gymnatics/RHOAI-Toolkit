@@ -243,8 +243,15 @@ detect_maas_state() {
 phase1_rhcl() {
     print_header "Phase 1: RHCL Operator + Kuadrant + Istio + Authorino TLS"
 
-    if [ "$HAS_RHCL" = true ] && [ "$HAS_KUADRANT" = true ]; then
-        print_success "RHCL + Kuadrant already installed and Ready -- skipping"
+    # Skip only if Authorino TLS is also done: a run that died mid-phase leaves
+    # RHCL + Kuadrant Ready but TLS unconfigured (API-key auth then fails).
+    # Install steps below are individually guarded, so falling through only
+    # re-applies the idempotent TLS configuration.
+    local authorino_tls
+    authorino_tls=$(oc get authorino authorino -n kuadrant-system \
+        -o jsonpath='{.spec.listener.tls.enabled}' 2>/dev/null || true)
+    if [ "$HAS_RHCL" = true ] && [ "$HAS_KUADRANT" = true ] && [ "$authorino_tls" = "true" ]; then
+        print_success "RHCL + Kuadrant + Authorino TLS already configured -- skipping"
         return 0
     fi
 
@@ -442,7 +449,7 @@ configure_dsci_monitoring() {
     print_step "Configuring DSCI monitoring (metrics + tracing)..."
 
     local dsci_metrics
-    dsci_metrics=$(oc get dsci default-dsci -o jsonpath='{.spec.monitoring.metrics.replicas}' 2>/dev/null)
+    dsci_metrics=$(oc get dsci default-dsci -o jsonpath='{.spec.monitoring.metrics.replicas}' 2>/dev/null) || true
     if [ -n "$dsci_metrics" ] && [ "$dsci_metrics" != "null" ]; then
         print_info "DSCI monitoring already configured (replicas=$dsci_metrics)"
         return 0
@@ -608,15 +615,23 @@ phase2_gateway() {
     # hardening, matches the BU MaaS guide). Without this label, HTTPRoutes in
     # these namespaces -- including maas-api's own route -- are rejected with
     # "namespace is not allowed by the parent".
+    label_gateway_namespaces
+
+    print_success "Phase 2 complete: Gateway + namespace labels"
+}
+
+# Label the MaaS namespaces for Selector-based gateway access. Called from
+# phase 2 and again after phase 4: the installers run phases 1-2 before RHOAI
+# exists, so redhat-ods-applications / models-as-a-service are only created
+# (and labelable) once the DSC reconciles.
+label_gateway_namespaces() {
     print_step "Labeling namespaces for gateway access (required for Selector-based routing)..."
-    local infra_ns
+    local infra_ns ns
     infra_ns=$(get_maas_infra_namespace 2>/dev/null || echo "redhat-ods-applications")
     for ns in redhat-ods-applications "$infra_ns" models-as-a-service; do
         oc get namespace "$ns" &>/dev/null && \
             oc label namespace "$ns" maas.opendatahub.io/gateway-access=true --overwrite 2>/dev/null || true
     done
-
-    print_success "Phase 2 complete: Gateway + namespace labels"
 }
 
 # Phase 3: PostgreSQL platform (version-aware namespace)
@@ -723,6 +738,9 @@ phase4_dsc() {
             --type=merge -p '{"spec":{"dashboardConfig":{"modelAsService":true,"genAiStudio":true,"maasAuthPolicies":true}}}' 2>/dev/null || \
             print_warning "Could not patch dashboard config"
     fi
+    # Namespaces created by the DSC did not exist when phase 2 ran pre-RHOAI.
+    label_gateway_namespaces
+
     print_success "Phase 4 complete: MaaS enabled + dashboard flags set"
 }
 
@@ -756,9 +774,9 @@ phase5_verify() {
         # RHOAI 3.5: Check ModelsAsAServiceReady DSC condition (note: "AsA" not "As")
         local maas_ready maas_msg
         maas_ready=$(oc get datasciencecluster default-dsc \
-            -o jsonpath='{.status.conditions[?(@.type=="ModelsAsAServiceReady")].status}' 2>/dev/null)
+            -o jsonpath='{.status.conditions[?(@.type=="ModelsAsAServiceReady")].status}' 2>/dev/null) || true
         maas_msg=$(oc get datasciencecluster default-dsc \
-            -o jsonpath='{.status.conditions[?(@.type=="ModelsAsAServiceReady")].message}' 2>/dev/null)
+            -o jsonpath='{.status.conditions[?(@.type=="ModelsAsAServiceReady")].message}' 2>/dev/null) || true
         if [ "$maas_ready" = "True" ]; then
             print_success "ModelsAsAServiceReady is True"
         elif [ -n "$maas_ready" ]; then
@@ -778,7 +796,7 @@ phase5_verify() {
 
         local tenant_ready
         tenant_ready=$(oc get maastenantconfig default-tenant -n models-as-a-service \
-            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null) || true
         if [ "$tenant_ready" = "True" ]; then
             print_success "MaasTenantConfig 'default-tenant' is Ready"
         elif [ -n "$tenant_ready" ]; then
@@ -792,7 +810,7 @@ phase5_verify() {
 
         local telemetry_enabled
         telemetry_enabled=$(oc get maastenantconfig default-tenant -n models-as-a-service \
-            -o jsonpath='{.spec.telemetry.enabled}' 2>/dev/null)
+            -o jsonpath='{.spec.telemetry.enabled}' 2>/dev/null) || true
         if [ "$telemetry_enabled" = "true" ]; then
             print_success "MaaS telemetry is enabled"
         else
@@ -810,7 +828,7 @@ phase5_verify() {
 
         local tenant_ready
         tenant_ready=$(oc get tenant default-tenant -n models-as-a-service \
-            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null) || true
         if [ "$tenant_ready" = "True" ]; then
             print_success "MaaS Tenant 'default-tenant' is Ready"
         elif [ -n "$tenant_ready" ]; then
@@ -896,7 +914,7 @@ phase5_verify() {
     fi
 
     local auth_tls
-    auth_tls=$(oc get authorino authorino -n kuadrant-system -o jsonpath='{.spec.listener.tls.enabled}' 2>/dev/null)
+    auth_tls=$(oc get authorino authorino -n kuadrant-system -o jsonpath='{.spec.listener.tls.enabled}' 2>/dev/null) || true
     if [ "$auth_tls" = "true" ]; then
         print_success "Authorino TLS listener is enabled"
     else
@@ -1079,7 +1097,7 @@ enable_maas_in_dsc_33() {
     print_header "Step 2: Enabling MaaS in DataScienceCluster"
 
     local current_state
-    current_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.kserve.modelsAsService.managementState}' 2>/dev/null)
+    current_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.kserve.modelsAsService.managementState}' 2>/dev/null) || true
 
     if [ "$current_state" = "Managed" ]; then
         print_success "MaaS already enabled in DataScienceCluster"
@@ -1155,7 +1173,7 @@ setup_maas_legacy() {
     fi
 
     local maas_enabled
-    maas_enabled=$(oc get odhdashboardconfig odh-dashboard-config -n redhat-ods-applications -o jsonpath='{.spec.dashboardConfig.modelAsService}' 2>/dev/null)
+    maas_enabled=$(oc get odhdashboardconfig odh-dashboard-config -n redhat-ods-applications -o jsonpath='{.spec.dashboardConfig.modelAsService}' 2>/dev/null) || true
     if [ "$maas_enabled" != "true" ]; then
         oc patch odhdashboardconfig odh-dashboard-config -n redhat-ods-applications \
             --type=merge -p '{"spec": {"dashboardConfig": {"modelAsService": true, "genAiStudio": true}}}' 2>/dev/null || true

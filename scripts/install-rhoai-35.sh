@@ -51,11 +51,13 @@ source "$ROOT_DIR/lib/utils/colors.sh" 2>/dev/null || {
     NC='\033[0m'
 }
 source "$ROOT_DIR/lib/utils/common.sh" 2>/dev/null || true
+source "$ROOT_DIR/lib/utils/platform-detect.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/redis-limitador.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/metallb.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/usage-logging.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/rhcl-install.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/install-common.sh" 2>/dev/null || true
+[ -f "$ROOT_DIR/lib/functions/rosa.sh" ] && source "$ROOT_DIR/lib/functions/rosa.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/pipeline-server.sh" 2>/dev/null || true
 
 # Default options
@@ -118,6 +120,8 @@ usage() {
     echo "  --skip-rhcl            Skip RHCL/Kuadrant installation (no MaaS/llm-d auth)"
     echo "  --skip-maas            Skip MaaS configuration"
     echo "  --skip-node-scaling    Skip automatic worker/GPU node scaling"
+    echo "  --platform <value>     Override platform detection: rosa-hcp, rosa-classic, hcp-other, ocp-aws, ocp, auto"
+    echo "                         (ROSA/HCP clusters skip node scaling and admin-user creation automatically)"
     echo "  --no-llmd              Don't configure llm-d Gateway"
     echo "  --enable-vllm-maas     Enable vLLM runtime for MaaS (Technology Preview)"
     echo "  --enable-observability Enable MaaS observability dashboard (Technology Preview)"
@@ -546,7 +550,7 @@ EOF
     # "cluster-prometheus-datasource" PersesDatasource once this is configured.
     # Reference: https://rh-aiservices-bu.github.io/rhoai-maas-guide/modules/main/07-observability.html
     local dsci_metrics
-    dsci_metrics=$(oc get dsci default-dsci -o jsonpath='{.spec.monitoring.metrics.replicas}' 2>/dev/null)
+    dsci_metrics=$(oc get dsci default-dsci -o jsonpath='{.spec.monitoring.metrics.replicas}' 2>/dev/null) || true
     if [ -z "$dsci_metrics" ] || [ "$dsci_metrics" = "null" ]; then
         print_step "Configuring DSCI monitoring (metrics + tracing)..."
         oc patch dsci default-dsci --type=merge -p '{
@@ -879,7 +883,7 @@ install_mcp_lifecycle_operator() {
 
     local mcp_state ocp_minor
     mcp_state=$(oc get datasciencecluster default-dsc \
-        -o jsonpath='{.spec.components.mcplifecycleoperator.managementState}' 2>/dev/null)
+        -o jsonpath='{.spec.components.mcplifecycleoperator.managementState}' 2>/dev/null) || true
     ocp_minor=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' 2>/dev/null | cut -d. -f1-2)
 
     # Docs: "Red Hat OpenShift AI 3.5 is installed on an OpenShift 4.22 or later cluster"
@@ -1062,6 +1066,12 @@ main() {
                 SKIP_NODE_SCALING=true
                 shift
                 ;;
+            --platform)
+                if ! platform_set_override "${2:-}"; then
+                    exit 1
+                fi
+                shift 2
+                ;;
             --skip-maas)
                 SKIP_MAAS=true
                 shift
@@ -1160,6 +1170,7 @@ main() {
     print_banner
     check_prerequisites
     get_cluster_domain
+    apply_platform_defaults
 
     if [ "$SKIP_ADMIN_USER" = true ]; then
         print_info "Skipping admin user creation (--skip-admin-user)"

@@ -1,0 +1,6 @@
+[
+ {
+  "name": "htpasswd-test",
+  "type": "htpasswd"
+ }
+]

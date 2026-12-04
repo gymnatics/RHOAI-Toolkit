@@ -20,7 +20,30 @@ create_gpu_machineset_interactive() {
     local cluster_url=$(oc whoami --show-server 2>/dev/null)
     echo "Cluster: $cluster_url"
     echo ""
-    
+
+    # ROSA: machine sets cannot be modified; create a machine pool instead
+    [ -f "$_GPU_MENU_DIR/lib/utils/platform-detect.sh" ] && ! type is_rosa_cluster >/dev/null 2>&1 && source "$_GPU_MENU_DIR/lib/utils/platform-detect.sh"
+    if type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+        print_info "ROSA cluster: machine sets cannot be modified, using machine pools."
+        [ -f "$_GPU_MENU_DIR/lib/utils/rosa-cli.sh" ] && ! type require_rosa_cli >/dev/null 2>&1 && source "$_GPU_MENU_DIR/lib/utils/rosa-cli.sh"
+        if type require_rosa_cli >/dev/null 2>&1 && require_rosa_cli >/dev/null 2>&1; then
+            if rosa_resolve_cluster; then
+                echo "Existing machine pools on $ROSA_CLUSTER_NAME (name, instance type, replicas, autoscaling, taints, gpu taint):"
+                rosa_mp_tsv | sed 's/^/  /'
+                echo ""
+            fi
+        else
+            print_warning "rosa CLI not available or not logged in (rosa login --use-auth-code); the script will report details."
+        fi
+        local pool_script="$SCRIPT_DIR/scripts/create-gpu-machinepool.sh"
+        if [ ! -f "$pool_script" ]; then
+            print_error "GPU machine pool script not found at: $pool_script"
+            return 1
+        fi
+        "$pool_script"
+        return $?
+    fi
+
     local gpu_nodes=$(oc get nodes -l node-role.kubernetes.io/gpu-worker --no-headers 2>/dev/null | wc -l | tr -d ' ')
     local gpu_machinesets=$(oc get machineset -n openshift-machine-api -o json 2>/dev/null | jq -r '.items[] | select(.metadata.name | contains("gpu")) | .metadata.name' 2>/dev/null | wc -l | tr -d ' ')
     

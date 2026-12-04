@@ -46,8 +46,9 @@ oc_apply_retry() {
     local -a apply_args=()
 
     # stdin can only be consumed once, so buffer it to a temp file when
-    # piped so the same content can be re-applied on retry.
-    if [ ! -t 0 ]; then
+    # piped so the same content can be re-applied on retry. Only when no args
+    # were given: with -f file, stdin may be /dev/null (CI, nohup, background).
+    if [ $# -eq 0 ] && [ ! -t 0 ]; then
         tmpfile=$(mktemp)
         cat > "$tmpfile"
         apply_args=(-f "$tmpfile")
@@ -59,8 +60,9 @@ oc_apply_retry() {
     local exit_code=0
 
     while [ $attempt -le $max_retries ]; do
-        output=$(oc apply "${apply_args[@]}" 2>&1)
-        exit_code=$?
+        # '|| exit_code=$?' keeps set -e callers from exiting before retry/error handling
+        exit_code=0
+        output=$(oc apply "${apply_args[@]}" 2>&1) || exit_code=$?
 
         if [ $exit_code -eq 0 ]; then
             echo "$output"
