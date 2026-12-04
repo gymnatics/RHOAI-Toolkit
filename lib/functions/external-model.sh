@@ -303,7 +303,7 @@ em_render_all() {
     fi
     if [ "$EM_IS_35" = true ]; then
         _em_emit external-provider.yaml external-provider.yaml.tmpl \
-            '${EM_PROVIDER_NAME} ${EM_NAMESPACE} ${EM_PROVIDER_TYPE} ${EM_ENDPOINT} ${EM_AUTH_TYPE} ${EM_SECRET_NAME} ${EM_MODEL_NAME}' || return 1
+            '${EM_PROVIDER_NAME} ${EM_NAMESPACE} ${EM_PROVIDER_TYPE} ${EM_ENDPOINT} ${EM_AUTH_TYPE} ${EM_SECRET_NAME}' || return 1
         _em_emit external-model.yaml external-model.yaml.tmpl \
             '${EM_MODEL_NAME} ${EM_NAMESPACE} ${EM_CLIENT_MODEL_NAME} ${EM_PROVIDER_NAME} ${EM_TARGET_MODEL} ${EM_API_FORMAT} ${EM_API_PATH} ${EM_WEIGHT}' || return 1
     else

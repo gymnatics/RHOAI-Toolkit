@@ -355,7 +355,8 @@ do_delete() {
         echo "$using"
     fi
     print_step "Dashboard ImageStreams in $APPS_NS..."
-    oc delete is "$OPENCODE_IS" "$CLAUDE_IS" -n "$APPS_NS" -l "$sel" --ignore-not-found
+    # Selector only: oc refuses names together with -l, which aborted the whole delete under set -e.
+    oc delete is -n "$APPS_NS" -l "$sel" --ignore-not-found
     print_step "BuildConfigs, ImageStreams in $NAMESPACE..."
     oc delete bc,is -n "$NAMESPACE" -l "$sel" --ignore-not-found
     print_step "Image puller RoleBinding, per-project claude-model Secrets and ServiceAccounts..."

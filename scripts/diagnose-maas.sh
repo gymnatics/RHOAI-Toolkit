@@ -171,10 +171,18 @@ if oc get deploy payload-processing -n openshift-ingress &>/dev/null; then
     else
         record "external-provider-secret-label" "FAIL" "Medium" "Credentials not injected (MaaSModelRef may still show Ready): secret(s) missing inference.llm-d.ai/ipp-managed=true: ${bad_secrets[*]}"
         if [ "$FIX" = true ] && [ ${#bad_fixable[@]} -gt 0 ]; then
+            fixed_secrets=(); failed_secrets=()
             for sref in "${bad_fixable[@]}"; do
-                oc label secret "${sref#*/}" -n "${sref%%/*}" inference.llm-d.ai/ipp-managed=true --overwrite &>/dev/null
+                if oc label secret "${sref#*/}" -n "${sref%%/*}" inference.llm-d.ai/ipp-managed=true --overwrite &>/dev/null; then
+                    fixed_secrets+=("$sref")
+                else
+                    failed_secrets+=("$sref")
+                fi
             done
-            print_fixed "Labeled provider secrets ipp-managed: ${bad_fixable[*]}"
+            [ ${#fixed_secrets[@]} -gt 0 ] && print_fixed "Labeled provider secrets ipp-managed: ${fixed_secrets[*]}"
+            if [ ${#failed_secrets[@]} -gt 0 ] && [ "$JSON" = false ]; then
+                echo -e "${RED}  ✗ FIX FAILED: could not label ${failed_secrets[*]} (need patch rights on secrets)${NC}"
+            fi
         fi
     fi
 fi

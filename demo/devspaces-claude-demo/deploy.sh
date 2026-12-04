@@ -451,6 +451,7 @@ do_revoke_user() {
     print_header "Revoking $user"
     ca_require_login
     slug=$(ca_slug "$user"); sa="cc-${slug}"
+    require_devspaces_discovered
     oc delete rolebinding "${sa}-model-client" -n "$MODEL_NS" --ignore-not-found
     oc delete secret "${sa}-token" -n "$MODEL_NS" --ignore-not-found
     oc delete serviceaccount "$sa" -n "$MODEL_NS" --ignore-not-found
@@ -462,11 +463,22 @@ do_revoke_user() {
     print_success "Revoked $user (the token is invalid once its ServiceAccount is deleted)"
 }
 
+# Rotate/revoke need the CheCluster namespace and the user-namespace template (CA ConfigMap, user
+# namespaces); without them oc would write into the current context's namespace.
+require_devspaces_discovered() {
+    discover_devspaces
+    if [ -z "${DEVSPACES_NS:-}" ]; then
+        print_error "No CheCluster found: Dev Spaces is not installed (run with --install-devspaces first)"
+        exit 1
+    fi
+}
+
 do_rotate_tokens() {
     print_header "Rotating tokens"
     ca_require_login
     local u slug
     [ -z "$USERS" ] && { print_error "--rotate-tokens needs --users"; exit 1; }
+    require_devspaces_discovered
     resolve_model_context
     ensure_ca_configmap
     for u in $(user_list); do

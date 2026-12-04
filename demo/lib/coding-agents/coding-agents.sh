@@ -190,6 +190,8 @@ ca_render_model_isvc() {
 ca_deploy_model() {
     ca_ensure_namespace "$NAMESPACE"
     ca_ensure_vllm_runtime "$NAMESPACE"
+    # Resolve the parsers here for the log line; ca_render_model_isvc runs in a pipeline subshell.
+    ca_qwen_parsers "$MODEL_URI"
     print_step "Applying InferenceService $MODEL_NAME (parsers: tool=$CA_TOOL_PARSER reasoning=${CA_REASONING_PARSER:-none})..."
     ca_render_model_isvc | oc apply -f -
 }

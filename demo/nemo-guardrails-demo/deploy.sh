@@ -149,6 +149,17 @@ if [ "$EVAL_MODE" = true ]; then
         if [ -z "$EVAL_CONFIGS" ]; then
             EVAL_CONFIGS="builtin"
             [ -n "$eval_model_url" ] && EVAL_CONFIGS="builtin,selfcheck,layered"
+        elif [ -z "$eval_model_url" ]; then
+            # Without a model the CR only loads builtin and outage: drop configs it does not have.
+            kept=""; dropped=""
+            for c in $(echo "$EVAL_CONFIGS" | tr ',' ' '); do
+                case "$c" in
+                    builtin|outage) kept="${kept:+$kept,}$c" ;;
+                    *) dropped="${dropped:+$dropped,}$c" ;;
+                esac
+            done
+            [ -n "$dropped" ] && print_warning "No model: config(s) $dropped are not loaded on '$EVAL_NAME'; skipping them"
+            EVAL_CONFIGS="${kept:-builtin}"
         fi
     else
         print_info "Evaluating existing CR '$EVAL_TARGET' (default config); nothing is deployed or restarted"

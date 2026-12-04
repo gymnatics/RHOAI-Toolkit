@@ -275,6 +275,10 @@ deploy_nemo_guardrails_eval() {
     # The server reads its ConfigMaps at startup: restart an existing deployment so config changes apply
     if [ "$existed" = true ]; then
         oc rollout restart deployment/"$eval_name" -n "$namespace" >/dev/null 2>&1 || true
+        # The CR phase is still Ready from the previous run, so wait for the new pod; otherwise the
+        # eval would score the old pod and its old config list.
+        oc rollout status deployment/"$eval_name" -n "$namespace" --timeout=600s >/dev/null 2>&1 \
+            || print_warning "Deployment $eval_name did not finish rolling out within 600s"
     fi
 
     print_success "NeMo Guardrails eval '$eval_name' applied"

@@ -48,12 +48,25 @@ oc_apply_retry() {
     # stdin can only be consumed once, so buffer it to a temp file when
     # piped so the same content can be re-applied on retry. Only when no args
     # were given: with -f file, stdin may be /dev/null (CI, nohup, background).
+    # An explicit "-f -" (e.g. `... | oc_apply_retry -n ns -f -`) is buffered the same way.
     if [ $# -eq 0 ] && [ ! -t 0 ]; then
         tmpfile=$(mktemp)
         cat > "$tmpfile"
         apply_args=(-f "$tmpfile")
     else
-        apply_args=("$@")
+        local prev="" arg
+        for arg in "$@"; do
+            if [ "$arg" = "-" ] && { [ "$prev" = "-f" ] || [ "$prev" = "--filename" ]; }; then
+                [ -z "$tmpfile" ] && { tmpfile=$(mktemp); cat > "$tmpfile"; }
+                apply_args+=("$tmpfile")
+            elif [ "$arg" = "--filename=-" ]; then
+                [ -z "$tmpfile" ] && { tmpfile=$(mktemp); cat > "$tmpfile"; }
+                apply_args+=("--filename=$tmpfile")
+            else
+                apply_args+=("$arg")
+            fi
+            prev="$arg"
+        done
     fi
 
     local output=""

@@ -8,7 +8,7 @@ metadata:
   namespace: "${EM_NAMESPACE}"
   labels:
     app.kubernetes.io/managed-by: rhoai-toolkit
-    rhoai-toolkit.io/external-model: "${EM_MODEL_NAME}"
+    # No external-model label: a provider is shared by every model on it.
     rhoai-toolkit.io/external-provider: "${EM_PROVIDER_NAME}"
 spec:
   provider: "${EM_PROVIDER_TYPE}"

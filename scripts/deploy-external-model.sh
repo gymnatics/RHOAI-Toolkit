@@ -275,6 +275,8 @@ if [ "$IS_35" = true ]; then
 else
     MANAGED_LABEL="inference.networking.k8s.io/bbr-managed=true"
 fi
+CREATED_LABEL_KEY="rhoai-toolkit.io/secret-created-by"
+CREATED_LABEL="${CREATED_LABEL_KEY}=deploy-external-model"
 
 ################################################################################
 # Names (needed by delete and apply)
@@ -317,6 +319,13 @@ if [ "$DELETE_MODE" = true ]; then
     OTHERS=""
     if [ "$IS_35" = true ] && [ -n "$DEL_PROVIDER" ]; then
         OTHERS=$(em_provider_in_use "$EM_NAMESPACE" "$DEL_PROVIDER" "$EM_MODEL_NAME" | tr '\n' ' ')
+    elif [ "$IS_35" = false ] && [ -n "$DEL_SECRET" ]; then
+        # 3.4: models share a secret through credentialRef (several models per preset are routine).
+        OTHERS=$(oc get externalmodel.maas.opendatahub.io -n "$EM_NAMESPACE" -o json 2>/dev/null \
+            | jq -r --arg s "$DEL_SECRET" --arg m "$EM_MODEL_NAME" \
+                '.items[] | select(.spec.credentialRef.name == $s and .metadata.name != $m) | .metadata.name' \
+            | tr '\n' ' ' || true)
+        DEL_PROVIDER="$DEL_SECRET"
     fi
 
     if [ "$DRY_RUN" = true ]; then
@@ -349,7 +358,14 @@ if [ "$DELETE_MODE" = true ]; then
             print_info "Provider unknown (ExternalModel not found); pass --provider-name to include provider/secret cleanup"
         fi
         if [ -n "$DEL_SECRET" ]; then
-            run delete secret "$DEL_SECRET" -n "$EM_NAMESPACE" --ignore-not-found
+            # Only secrets this script created; a reused, pre-existing secret is the user's.
+            if [ "$DRY_RUN" = true ]; then
+                echo "oc delete secret $DEL_SECRET -n $EM_NAMESPACE --ignore-not-found   # only if labelled $CREATED_LABEL"
+            elif [ "$(oc get secret "$DEL_SECRET" -n "$EM_NAMESPACE" -o jsonpath="{.metadata.labels['rhoai-toolkit\.io/secret-created-by']}" 2>/dev/null)" = "deploy-external-model" ]; then
+                oc delete secret "$DEL_SECRET" -n "$EM_NAMESPACE" --ignore-not-found
+            elif oc get secret "$DEL_SECRET" -n "$EM_NAMESPACE" >/dev/null 2>&1; then
+                print_info "Keeping secret '$DEL_SECRET': it was not created by this script (reused)"
+            fi
         fi
     fi
     [ "$DRY_RUN" = true ] || print_success "External model '$EM_MODEL_NAME' removed"
@@ -603,8 +619,13 @@ else
 fi
 print_success "Namespace ready"
 
-TOOLKIT_LABELS=(app.kubernetes.io/managed-by=rhoai-toolkit "rhoai-toolkit.io/external-model=$EM_MODEL_NAME" "rhoai-toolkit.io/external-provider=$EM_PROVIDER_NAME")
+# A provider (and its secret) is shared by every model on it, so the secret carries only the provider
+# label. CREATED_LABEL marks secrets this script created: --delete and cleanup-maas.sh remove only
+# those, never a pre-existing secret that was merely reused (--secret-name, sigv4/oauth2/simple).
+TOOLKIT_LABELS=(app.kubernetes.io/managed-by=rhoai-toolkit "rhoai-toolkit.io/external-provider=$EM_PROVIDER_NAME")
+SECRET_LABELS=("${TOOLKIT_LABELS[@]}")
 if [ "$EM_AUTH_TYPE" = "apikey" ] && [ -n "$API_KEY" ]; then
+    SECRET_LABELS+=("$CREATED_LABEL")
     print_step "Creating credential secret '$EM_SECRET_NAME' (imperative -- not committed to manifests)..."
     OLD_UMASK=$(umask); umask 077
     KEY_TMP=$(mktemp)
@@ -617,7 +638,7 @@ if [ "$EM_AUTH_TYPE" = "apikey" ] && [ -n "$API_KEY" ]; then
 else
     print_step "Re-using existing secret '$EM_SECRET_NAME'..."
 fi
-oc label secret "$EM_SECRET_NAME" -n "$EM_NAMESPACE" "$MANAGED_LABEL" "${TOOLKIT_LABELS[@]}" --overwrite
+oc label secret "$EM_SECRET_NAME" -n "$EM_NAMESPACE" "$MANAGED_LABEL" "${SECRET_LABELS[@]}" --overwrite
 print_success "Secret labeled ($MANAGED_LABEL)"
 
 print_step "Applying ExternalProvider/ExternalModel and MaaS governance..."
