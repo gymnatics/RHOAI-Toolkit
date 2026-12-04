@@ -1,0 +1,13 @@
+[
+ {
+  "name": "rosa-hcp-test",
+  "id": "mock-id-1",
+  "external_id": "00000000-0000-0000-0000-000000000000",
+  "api": {
+   "url": "https://api.rosa-hcp-test.mock.test:443"
+  },
+  "hypershift": {
+   "enabled": true
+  }
+ }
+]

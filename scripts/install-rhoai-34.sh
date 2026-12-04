@@ -41,6 +41,7 @@ source "$ROOT_DIR/lib/utils/colors.sh" 2>/dev/null || {
     NC='\033[0m'
 }
 source "$ROOT_DIR/lib/utils/common.sh" 2>/dev/null || true
+source "$ROOT_DIR/lib/utils/platform-detect.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/redis-limitador.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/metallb.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/rhcl-install.sh" 2>/dev/null || true
@@ -103,6 +104,8 @@ usage() {
     echo "  --skip-rhcl            Skip RHCL/Kuadrant installation (no MaaS/llm-d auth)"
     echo "  --skip-maas            Skip MaaS configuration"
     echo "  --skip-node-scaling    Skip automatic worker/GPU node scaling"
+    echo "  --platform <value>     Override platform detection: rosa-hcp, rosa-classic, hcp-other, ocp-aws, ocp, auto"
+    echo "                         (ROSA/HCP clusters skip node scaling and admin-user creation automatically)"
     echo "  --no-llmd              Don't configure llm-d Gateway"
     echo "  --enable-vllm-maas     Enable vLLM runtime for MaaS (Technology Preview)"
     echo "  --enable-observability Enable MaaS observability dashboard (Technology Preview)"
@@ -716,6 +719,12 @@ main() {
                 SKIP_NODE_SCALING=true
                 shift
                 ;;
+            --platform)
+                if ! platform_set_override "${2:-}"; then
+                    exit 1
+                fi
+                shift 2
+                ;;
             --skip-maas)
                 SKIP_MAAS=true
                 shift
@@ -805,6 +814,7 @@ main() {
     print_banner
     check_prerequisites
     get_cluster_domain
+    apply_platform_defaults
 
     if [ "$SKIP_ADMIN_USER" = true ]; then
         print_info "Skipping admin user creation (--skip-admin-user)"

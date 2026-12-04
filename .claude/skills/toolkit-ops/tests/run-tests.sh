@@ -8,6 +8,7 @@ T="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 C="$T/../checks"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/toolkit-ops-test.XXXXXX")"
 python3 -I "$T/make-fixture.py" "$WORK/fixture.json" >/dev/null
+python3 -I "$T/make-fixture.py" "$WORK/fixture-hcp.json" hcp >/dev/null
 
 mkdir -p "$WORK/bin"
 printf '#!/bin/bash\nexec python3 -I "%s" "$@"\n' "$T/mock-oc.py" > "$WORK/bin/oc"
@@ -166,6 +167,13 @@ if grep -E '^(apply|create|delete|patch|label|annotate|scale|rollout|set|adm|rep
 else
     pass=$((pass+1))
 fi
+
+# platform detection (lib/utils/platform-detect.sh): base fixture is self-managed AWS, hcp variant is ROSA HCP
+REPO_ROOT="$(cd "$T/../../../.." && pwd)"
+for pair in "fixture.json:ocp-aws" "fixture-hcp.json:rosa-hcp"; do
+    got=$(MOCK_OC_FIXTURE="$WORK/${pair%%:*}" bash -c "source '$REPO_ROOT/lib/utils/platform-detect.sh'; detect_platform" 2>/dev/null)
+    if [ "$got" = "${pair##*:}" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "  FAIL: platform ${pair%%:*} expected ${pair##*:}, got '$got'"; fi
+done
 
 echo ""
 echo "Assertions: $pass passed, $fail failed   (work dir: $WORK)"

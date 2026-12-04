@@ -1,0 +1,142 @@
+{
+ "whoami": "cluster-admin",
+ "can_i": "yes",
+ "resources": [
+  {
+   "kind": "Infrastructure",
+   "metadata": {
+    "name": "cluster"
+   },
+   "spec": {},
+   "status": {
+    "controlPlaneTopology": "HighlyAvailable",
+    "infrastructureTopology": "HighlyAvailable",
+    "platformStatus": {
+     "type": "AWS",
+     "aws": {
+      "resourceTags": [
+       {
+        "key": "kubernetes.io/cluster/x",
+        "value": "owned"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "kind": "ClusterVersion",
+   "metadata": {
+    "name": "version"
+   },
+   "spec": {
+    "clusterID": "00000000-0000-0000-0000-000000000000"
+   },
+   "status": {
+    "desired": {
+     "version": "4.22.0"
+    },
+    "conditions": [
+     {
+      "type": "Available",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "OAuth",
+   "metadata": {
+    "name": "cluster"
+   },
+   "spec": {
+    "identityProviders": [
+     {
+      "name": "htpasswd"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "IngressController",
+   "metadata": {
+    "name": "default",
+    "namespace": "openshift-ingress-operator"
+   },
+   "spec": {
+    "domain": "apps.rosa-hcp-test.mock.test"
+   }
+  },
+  {
+   "kind": "Secret",
+   "metadata": {
+    "name": "router-ca",
+    "namespace": "openshift-ingress-operator"
+   },
+   "data": {
+    "tls.crt": "dA==",
+    "tls.key": "dA=="
+   }
+  },
+  {
+   "kind": "Ingress",
+   "metadata": {
+    "name": "cluster"
+   },
+   "spec": {
+    "domain": "apps.rosa-hcp-test.mock.test"
+   }
+  },
+  {
+   "kind": "Node",
+   "metadata": {
+    "name": "master-0",
+    "labels": {
+     "node-role.kubernetes.io/master": ""
+    }
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Node",
+   "metadata": {
+    "name": "worker-0",
+    "labels": {
+     "node-role.kubernetes.io/worker": ""
+    }
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Node",
+   "metadata": {
+    "name": "worker-1",
+    "labels": {
+     "node-role.kubernetes.io/worker": ""
+    }
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  }
+ ]
+}

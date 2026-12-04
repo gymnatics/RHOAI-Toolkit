@@ -1,0 +1,30 @@
+[
+ {
+  "id": "gpu-pool",
+  "aws_node_pool": {
+   "instance_type": "g5.2xlarge"
+  },
+  "replicas": 1,
+  "taints": [
+   {
+    "key": "nvidia.com/gpu",
+    "value": "true",
+    "effect": "NoSchedule"
+   }
+  ]
+ },
+ {
+  "id": "infra-pool",
+  "aws_node_pool": {
+   "instance_type": "m5.xlarge"
+  },
+  "replicas": 2,
+  "taints": [
+   {
+    "key": "node-role",
+    "value": "infra",
+    "effect": "NoSchedule"
+   }
+  ]
+ }
+]

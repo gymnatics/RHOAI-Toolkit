@@ -1,0 +1,33 @@
+[
+ {
+  "id": "workers-0",
+  "aws_node_pool": {
+   "instance_type": "m5.xlarge"
+  },
+  "replicas": 2
+ },
+ {
+  "id": "workers-auto",
+  "aws_node_pool": {
+   "instance_type": "m5.2xlarge"
+  },
+  "autoscaling": {
+   "min_replica": 1,
+   "max_replica": 4
+  }
+ },
+ {
+  "id": "gpu-pool",
+  "aws_node_pool": {
+   "instance_type": "g5.2xlarge"
+  },
+  "replicas": 1,
+  "taints": [
+   {
+    "key": "nvidia.com/gpu",
+    "value": "true",
+    "effect": "NoSchedule"
+   }
+  ]
+ }
+]

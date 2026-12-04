@@ -449,7 +449,7 @@ configure_dsci_monitoring() {
     print_step "Configuring DSCI monitoring (metrics + tracing)..."
 
     local dsci_metrics
-    dsci_metrics=$(oc get dsci default-dsci -o jsonpath='{.spec.monitoring.metrics.replicas}' 2>/dev/null)
+    dsci_metrics=$(oc get dsci default-dsci -o jsonpath='{.spec.monitoring.metrics.replicas}' 2>/dev/null) || true
     if [ -n "$dsci_metrics" ] && [ "$dsci_metrics" != "null" ]; then
         print_info "DSCI monitoring already configured (replicas=$dsci_metrics)"
         return 0
@@ -774,9 +774,9 @@ phase5_verify() {
         # RHOAI 3.5: Check ModelsAsAServiceReady DSC condition (note: "AsA" not "As")
         local maas_ready maas_msg
         maas_ready=$(oc get datasciencecluster default-dsc \
-            -o jsonpath='{.status.conditions[?(@.type=="ModelsAsAServiceReady")].status}' 2>/dev/null)
+            -o jsonpath='{.status.conditions[?(@.type=="ModelsAsAServiceReady")].status}' 2>/dev/null) || true
         maas_msg=$(oc get datasciencecluster default-dsc \
-            -o jsonpath='{.status.conditions[?(@.type=="ModelsAsAServiceReady")].message}' 2>/dev/null)
+            -o jsonpath='{.status.conditions[?(@.type=="ModelsAsAServiceReady")].message}' 2>/dev/null) || true
         if [ "$maas_ready" = "True" ]; then
             print_success "ModelsAsAServiceReady is True"
         elif [ -n "$maas_ready" ]; then
@@ -796,7 +796,7 @@ phase5_verify() {
 
         local tenant_ready
         tenant_ready=$(oc get maastenantconfig default-tenant -n models-as-a-service \
-            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null) || true
         if [ "$tenant_ready" = "True" ]; then
             print_success "MaasTenantConfig 'default-tenant' is Ready"
         elif [ -n "$tenant_ready" ]; then
@@ -810,7 +810,7 @@ phase5_verify() {
 
         local telemetry_enabled
         telemetry_enabled=$(oc get maastenantconfig default-tenant -n models-as-a-service \
-            -o jsonpath='{.spec.telemetry.enabled}' 2>/dev/null)
+            -o jsonpath='{.spec.telemetry.enabled}' 2>/dev/null) || true
         if [ "$telemetry_enabled" = "true" ]; then
             print_success "MaaS telemetry is enabled"
         else
@@ -828,7 +828,7 @@ phase5_verify() {
 
         local tenant_ready
         tenant_ready=$(oc get tenant default-tenant -n models-as-a-service \
-            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null) || true
         if [ "$tenant_ready" = "True" ]; then
             print_success "MaaS Tenant 'default-tenant' is Ready"
         elif [ -n "$tenant_ready" ]; then
@@ -914,7 +914,7 @@ phase5_verify() {
     fi
 
     local auth_tls
-    auth_tls=$(oc get authorino authorino -n kuadrant-system -o jsonpath='{.spec.listener.tls.enabled}' 2>/dev/null)
+    auth_tls=$(oc get authorino authorino -n kuadrant-system -o jsonpath='{.spec.listener.tls.enabled}' 2>/dev/null) || true
     if [ "$auth_tls" = "true" ]; then
         print_success "Authorino TLS listener is enabled"
     else
@@ -1097,7 +1097,7 @@ enable_maas_in_dsc_33() {
     print_header "Step 2: Enabling MaaS in DataScienceCluster"
 
     local current_state
-    current_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.kserve.modelsAsService.managementState}' 2>/dev/null)
+    current_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.kserve.modelsAsService.managementState}' 2>/dev/null) || true
 
     if [ "$current_state" = "Managed" ]; then
         print_success "MaaS already enabled in DataScienceCluster"
@@ -1173,7 +1173,7 @@ setup_maas_legacy() {
     fi
 
     local maas_enabled
-    maas_enabled=$(oc get odhdashboardconfig odh-dashboard-config -n redhat-ods-applications -o jsonpath='{.spec.dashboardConfig.modelAsService}' 2>/dev/null)
+    maas_enabled=$(oc get odhdashboardconfig odh-dashboard-config -n redhat-ods-applications -o jsonpath='{.spec.dashboardConfig.modelAsService}' 2>/dev/null) || true
     if [ "$maas_enabled" != "true" ]; then
         oc patch odhdashboardconfig odh-dashboard-config -n redhat-ods-applications \
             --type=merge -p '{"spec": {"dashboardConfig": {"modelAsService": true, "genAiStudio": true}}}' 2>/dev/null || true

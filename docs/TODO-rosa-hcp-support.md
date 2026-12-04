@@ -35,6 +35,10 @@ Nothing in `lib/` detects ROSA or HCP. Every gap below depends on detecting it f
 Signals (read-only, available to cluster-admin):
 - HCP: `oc get infrastructure cluster -o jsonpath='{.status.controlPlaneTopology}'` = `External`
   (confirmed on the PoC cluster).
+- Known limit (implemented detection, `lib/utils/platform-detect.sh`): `External` + `AWS` is classed as
+  `rosa-hcp`, so a non-ROSA ACM/MCE hosted cluster on AWS is also treated as ROSA HCP. Skipping node scaling
+  and the admin user is still right there; skipping Let's Encrypt may not be if that cluster owns its Route53
+  zone. Override with `--platform ocp-aws` / `TOOLKIT_PLATFORM=ocp-aws`.
 - ROSA (classic or HCP): to be confirmed. Candidates are the `openshift-backplane` / `openshift-ocm-agent-operator`
   namespaces, or `infrastructure.status.platformStatus.aws.resourceTags` containing
   `red-hat-managed=true` / `api.openshift.com/*`. **Verify against the ROSA docs before relying on any of these.**

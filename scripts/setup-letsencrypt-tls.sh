@@ -24,6 +24,9 @@ MANIFESTS_DIR="$ROOT_DIR/lib/manifests/tls"
 if [ -f "$ROOT_DIR/lib/utils/colors.sh" ]; then
     source "$ROOT_DIR/lib/utils/colors.sh"
 fi
+if [ -f "$ROOT_DIR/lib/utils/platform-detect.sh" ]; then
+    source "$ROOT_DIR/lib/utils/platform-detect.sh"
+fi
 
 # Fallback print functions
 if ! type print_header &>/dev/null; then
@@ -217,6 +220,13 @@ install_certmanager_operator() {
 
 setup_letsencrypt() {
     print_header "Let's Encrypt TLS Certificate Setup (Route53 DNS-01)"
+
+    if type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+        print_error "This is a ROSA cluster: the *.openshiftapps.com domain is hosted in Red Hat's AWS account, so Route53 DNS-01 cannot work."
+        print_info "Use the router CA / self-signed path instead (setup-letsencrypt-tls.sh selfsigned), or a custom domain you own."
+        print_info "If this cluster uses a customer-owned Route53 domain, override detection: TOOLKIT_PLATFORM=ocp-aws $0 letsencrypt"
+        return 1
+    fi
 
     check_certmanager || return 1
     get_cluster_domain || return 1
