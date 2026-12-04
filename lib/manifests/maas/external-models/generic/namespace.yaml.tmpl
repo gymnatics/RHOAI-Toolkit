@@ -1,0 +1,10 @@
+# Used only when --namespace is not external-models (static ../namespace.yaml
+# covers the default). Variables: EM_NAMESPACE
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: "${EM_NAMESPACE}"
+  labels:
+    maas.opendatahub.io/gateway-access: "true"
+    opendatahub.io/dashboard: "true"

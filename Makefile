@@ -64,6 +64,9 @@ help:
 	@echo "  make deploy-automl         Deploy AutoML Demo (Tech Preview)"
 	@echo "  make deploy-autorag        Deploy AutoRAG Demo (Tech Preview)"
 	@echo "  make deploy-open-webui     Deploy Open WebUI in own namespace"
+	@echo "  make deploy-external-model ARGS='--provider openai'  Deploy an external LLM through MaaS (ARGS=--list-providers)"
+	@echo "  make deploy-devspaces-claude ARGS='--users u1,u2 --deploy-model'  Dev Spaces + Claude Code on Qwen (demo, GPU)"
+	@echo "  make build-opencode-workbench ARGS='[--with-claude]'  Build/import code-server + opencode workbench image"
 	@echo ""
 	@echo -e "$(YELLOW)Utilities:$(NC)"
 	@echo "  make check-operators       Check operator installation status"
@@ -287,6 +290,18 @@ deploy-autorag:
 .PHONY: deploy-open-webui
 deploy-open-webui:
 	@$(BASE)/demo/open-webui-demo/deploy.sh
+
+.PHONY: deploy-external-model
+deploy-external-model:
+	@$(BASE)/scripts/deploy-external-model.sh $(ARGS)
+
+.PHONY: deploy-devspaces-claude
+deploy-devspaces-claude:
+	@$(BASE)/demo/devspaces-claude-demo/deploy.sh $(ARGS)
+
+.PHONY: build-opencode-workbench
+build-opencode-workbench:
+	@$(BASE)/demo/codeserver-opencode-workbench/deploy.sh $(ARGS)
 
 .PHONY: manage-model-catalog
 manage-model-catalog:

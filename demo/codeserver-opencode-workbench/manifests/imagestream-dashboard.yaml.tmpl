@@ -1,0 +1,38 @@
+# Dashboard registration of a workbench image (equivalent to Settings > Workbench images > Import).
+# Variables (explicit envsubst list): IS_NAME DISPLAY_NAME DESCRIPTION IMAGE_REF RHOAI_TAG SOFTWARE_JSON BUILD_COMMIT
+# IMAGE_REF is the internal registry digest reference of the built image; SOFTWARE_JSON is a JSON array built
+# with jq by deploy.sh. One tag per RHOAI release; a z-stream rebuild changes the digest on the existing tag.
+# Pattern follows RHAI-Workbench deploy/imagestream.yaml (cbtham, with permission; modified).
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: ${IS_NAME}
+  namespace: redhat-ods-applications
+  labels:
+    app.kubernetes.io/created-by: byon
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: workbench-image
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    opendatahub.io/dashboard: "true"
+    opendatahub.io/notebook-image: "true"
+  annotations:
+    opendatahub.io/notebook-image-name: "${DISPLAY_NAME}"
+    opendatahub.io/notebook-image-desc: "${DESCRIPTION}"
+    opendatahub.io/recommended-accelerators: "[]"
+spec:
+  lookupPolicy:
+    local: true
+  tags:
+  - name: "${RHOAI_TAG}"
+    annotations:
+      opendatahub.io/notebook-software: '${SOFTWARE_JSON}'
+      opendatahub.io/notebook-python-dependencies: "[]"
+      opendatahub.io/notebook-build-commit: "${BUILD_COMMIT}"
+      opendatahub.io/workbench-image-recommended: "true"
+    from:
+      kind: DockerImage
+      name: ${IMAGE_REF}
+    importPolicy:
+      importMode: Legacy
+    referencePolicy:
+      type: Source

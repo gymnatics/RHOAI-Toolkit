@@ -1,0 +1,18 @@
+# RHOAI 3.4 only (maas.opendatahub.io, no separate ExternalProvider CR).
+# Variables: EM_MODEL_NAME EM_NAMESPACE EM_LEGACY_PROVIDER EM_TARGET_MODEL
+# EM_ENDPOINT EM_SECRET_NAME
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata:
+  name: "${EM_MODEL_NAME}"
+  namespace: "${EM_NAMESPACE}"
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/external-model: "${EM_MODEL_NAME}"
+spec:
+  provider: "${EM_LEGACY_PROVIDER}"
+  targetModel: "${EM_TARGET_MODEL}"
+  endpoint: "${EM_ENDPOINT}"
+  credentialRef:
+    name: "${EM_SECRET_NAME}"

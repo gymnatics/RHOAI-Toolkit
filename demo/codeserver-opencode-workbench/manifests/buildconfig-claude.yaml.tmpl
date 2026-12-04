@@ -1,0 +1,53 @@
+# OPTIONAL (--with-claude): adds Claude Code on top of the opencode image built by buildconfig-opencode.
+# Variables (explicit envsubst list): NAMESPACE RHOAI_TAG CLAUDE_CODE_VERSION CLAUDE_CODE_NPM_INTEGRITY
+#   CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY BUILD_COMMIT
+# dockerStrategy.from replaces the last FROM of the Containerfile ([verify live]).
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: codeserver-opencode-claude
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: workbench-image
+    app.kubernetes.io/managed-by: rhoai-toolkit
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: codeserver-opencode-claude
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: workbench-image
+    app.kubernetes.io/managed-by: rhoai-toolkit
+spec:
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Containerfile
+      from:
+        kind: ImageStreamTag
+        name: codeserver-opencode:${RHOAI_TAG}
+      buildArgs:
+      - name: CLAUDE_CODE_VERSION
+        value: "${CLAUDE_CODE_VERSION}"
+      - name: CLAUDE_CODE_NPM_INTEGRITY
+        value: "${CLAUDE_CODE_NPM_INTEGRITY}"
+      - name: CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY
+        value: "${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY}"
+      - name: BUILD_COMMIT
+        value: "${BUILD_COMMIT}"
+  output:
+    to:
+      kind: ImageStreamTag
+      name: codeserver-opencode-claude:${RHOAI_TAG}
+  resources:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      memory: 4Gi

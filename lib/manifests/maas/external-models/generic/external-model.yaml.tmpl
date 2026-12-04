@@ -1,0 +1,20 @@
+# RHOAI 3.5+ only. Variables: EM_MODEL_NAME EM_NAMESPACE EM_CLIENT_MODEL_NAME
+# EM_PROVIDER_NAME EM_TARGET_MODEL EM_API_FORMAT EM_API_PATH EM_WEIGHT
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata:
+  name: "${EM_MODEL_NAME}"
+  namespace: "${EM_NAMESPACE}"
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/external-model: "${EM_MODEL_NAME}"
+spec:
+  modelName: "${EM_CLIENT_MODEL_NAME}"
+  externalProviderRefs:
+    - ref:
+        name: "${EM_PROVIDER_NAME}"
+      targetModel: "${EM_TARGET_MODEL}"
+      apiFormat: "${EM_API_FORMAT}"
+      path: "${EM_API_PATH}"
+      weight: ${EM_WEIGHT}

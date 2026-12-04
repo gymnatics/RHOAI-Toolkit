@@ -571,7 +571,7 @@ The [RHOAI MaaS Guide](https://rh-aiservices-bu.github.io/rhoai-maas-guide/modul
 | # | Issue | Jira | Auto-fixed by `diagnose-maas.sh --fix`? |
 |---|-------|------|------------------------------------------|
 | 1 | MCP Lifecycle Operator OOMKill (blocks DSC Ready) | RHOAIENG-82694 | No — reports only (fix requires setting `mcplifecycleoperator` to `Removed`, which disables MCP server support) |
-| 2 | ExternalModel migration — dotted secret names fail on new regex | RHOAIENG-89784 | No — reports only (requires manual secret recreation) |
+| 2 | ExternalModel migration — dotted secret names fail on new regex | RHOAIENG-89784 | No — reports only (requires manual secret recreation). Auto-migration exists on 3.5 GA; the dotted-secret fix ships in 3.5.1 (RHAI-127724). The check now PASSes migrated legacy ExternalModels and also reports the secret label (`external-provider-secret-label`, fixed by `--fix`; see "External models (3.5)" below) |
 | 3 | Gateway namespace label missing after upgrade to `from: Selector` | RHOAIENG-83207 | **Yes** — labels `redhat-ods-applications`, the infra namespace, and `models-as-a-service` |
 | 4 | Gateway hostname discovery fails on ClusterIP+Route topology | RHOAIENG-89775 | No — reports only (requires setting `spec.listeners[].hostname` explicitly) |
 | 5 | payload-processing OOMKill at the 256Mi default | RHOAIENG-88898 | **Yes** — annotates `opendatahub.io/managed=false` + bumps to 1Gi |
@@ -582,6 +582,50 @@ The [RHOAI MaaS Guide](https://rh-aiservices-bu.github.io/rhoai-maas-guide/modul
 | 10 | Duplicate AI Playground endpoints from leftover `LlamaStackDistribution` | RHOAIENG-89786 | No — reports only (requires `oc delete llamastackdistribution -n <model-ns> --all`) |
 
 **Also fixed by `setup-maas.sh`** (applied proactively on every run, not just diagnosed): DSC field migration from the deprecated `kserve.modelsAsService` to `aigateway.modelsAsAService` on RHOAI 3.5+ — this was validated live: a cluster that had been left on the deprecated 3.4-style DSC field was successfully migrated in place, and its `Ready` condition went from `False (Degraded)` to `True` as a result.
+
+---
+
+### External models (3.5): credentials not injected while MaaSModelRef Ready
+
+**Symptom:** A MaaSModelRef for an external model shows Ready, but requests reach the provider without credentials (provider returns an auth error).
+
+**Cause:** The ExternalProvider's Secret lacks the label `inference.llm-d.ai/ipp-managed=true` (on 3.4 the label is `bbr-managed`). `scripts/deploy-external-model.sh` sets it; secrets created by hand or by other tooling may not have it.
+
+**Fix:** `./scripts/diagnose-maas.sh` reports record `external-provider-secret-label` (FAIL, Medium) for each affected secret; `./scripts/diagnose-maas.sh --fix` applies the label. Manual: `oc label secret <name> -n <ns> inference.llm-d.ai/ipp-managed=true`.
+
+### External models: never delete a migrated legacy `maas.opendatahub.io` ExternalModel without `--cascade=orphan`
+
+**Risk:** Deleting a legacy `maas.opendatahub.io` ExternalModel that was migrated on 3.5 without `--cascade=orphan` (RHAI-135116).
+
+**Fix:** Delete only with `oc delete <externalmodel> --cascade=orphan` (RHAI-135116). `diagnose-maas.sh` check 2 PASSes migrated legacy ExternalModels and prints this warning.
+
+### External models: token limits not enforced (`messages` / `openai-responses`), gzip bypass
+
+**Symptom:** A MaaSSubscription token limit is never hit for an external model.
+
+**Cause:** MaaS meters only `openai-chat` traffic. Models deployed with `--api-format messages`, `openai-responses` (or other non-`openai-chat` formats) are not metered by token limits. Gzip-compressed responses also bypass metering (RHAI-48855). `--api-format messages` additionally enables `x-api-key` cluster-wide.
+
+**Fix:** None; expected on 3.5. Use `openai-chat` where limits must apply. `deploy-external-model.sh` prints a warning for non-`openai-chat` formats.
+
+### Gen AI playground / MaaS client: `subscription <X> does not include model <ns>/<other-model>`
+
+**Symptom:** Chatting in the dashboard Gen AI playground fails. The playground's OGX server log (`oc logs -n <project> deploy/lsd-genai-playground`) shows `Provider SDK error during response generation ... exc=subscription qwen3-8b-premium does not include model llm/aigov-qwen3-8b`. The model the user picked is a different one (here the toolkit's `llm/qwen3-8b`).
+
+**Cause:** MaaS model ids are `publishers/<namespace>/models/<served-name>`, where served name is the LLMInferenceService `spec.model.name`. Two LLMInferenceServices in the same namespace with the same served name get the same MaaS id, and MaaS routes the request to one of them. Here ai-governance-demo deployed `aigov-qwen3-8b` and `aigov-small` into the toolkit's `llm` namespace with the same served names as the toolkit models (`RedHatAI/Qwen3-8B-FP8-dynamic` for `qwen3-8b`, `facebook/opt-125m` for `simulator`). Requests went to `aigov-qwen3-8b`, which the caller's subscription does not cover, so MaaS refused them.
+
+**Diagnose** (read-only). Any two rows with the same namespace and served name collide:
+```bash
+oc get llminferenceservice -A -o json | jq -r '.items[] | "\(.metadata.namespace)\t\(.metadata.name)\t\(.spec.model.name)"' | sort -k1,1 -k3,3
+```
+
+**Fix:** Serve one of the colliding models from its own namespace, or give it a unique `spec.model.name`. For ai-governance-demo, `scripts/lib.sh` now defaults `MODEL_NS=aigov-models` (was `llm`). On an existing deployment, tear down with the old namespace and redeploy:
+```bash
+echo y | MODEL_NS=llm ./demo/ai-governance-demo/deploy.sh -n ai-governance-demo --delete
+./demo/ai-governance-demo/deploy.sh -n ai-governance-demo
+```
+The teardown only deletes objects labelled with the demo's part-of label in `MODEL_NS`, so the toolkit models in `llm` stay. After the move, re-run `./demo/autorag-demo/deploy.sh -n autorag-demo`, because autorag's OGX picks the first Ready LLMInferenceService for `VLLM_URL`.
+
+**Note:** The playground's OGXServer has `VLLM_API_TOKEN_1=fake`. The dashboard sends the user's MaaS key per request in the `X-OGX-Provider-Data` header (`{"vllm_api_token": "<key>"}`), so calling the playground's OGX directly without that header returns 401. That is expected and not this problem.
 
 ---
 
@@ -1301,6 +1345,109 @@ See [DRA-GPU-GUIDE.md](guides/DRA-GPU-GUIDE.md). Status: `./demo/dra-gpu-demo/de
 **Cause:** `nvidia.com/gpu` requests never schedule on a DRA node on OCP 4.21/4.22 (DRAExtendedResource unavailable, TRK-108). The node also carries the taint `rhoai-toolkit.io/gpu-stack=dra`. Consuming claims from RHOAI 3.5 workloads is undocumented (TRK-019).
 
 **Fix:** None; expected. Use ResourceClaims (the demo's `--with-model` does this on RHOAI 3.5+).
+
+---
+
+## Coding Demos (`demo/devspaces-claude-demo`, `demo/codeserver-opencode-workbench`)
+
+Both demos were tested offline only; live tests are pending. Shared pieces: `demo/lib/coding-agents/`.
+
+### 401 from the model route
+
+**Cause:** The user's token is invalid or expired, the per-user Role/RoleBinding is missing, or the ServiceAccount has no `get` on the InferenceService.
+
+**Fix:** Re-run `deploy.sh --users <user>`; `--rotate-tokens` recreates the tokens. Check `deploy.sh --status`.
+
+### 404 on `/v1/messages`
+
+**Cause:** The vLLM runtime is too old to serve the Anthropic Messages API (Red Hat vLLM 0.24 on RHOAI 3.5.4 was verified to serve it).
+
+**Fix:** Use a newer serving runtime.
+
+### 400 "context too long"
+
+**Cause:** `RHOAI_MODEL_CONTEXT` is larger than the model's `--max-model-len`.
+
+**Fix:** Set `RHOAI_MODEL_CONTEXT` <= `--max-model-len` (`deploy.sh --max-model-len N`).
+
+### Tool-call XML or `<think>` text appears in replies
+
+**Cause:** Wrong tool-call or reasoning parser for the Qwen family.
+
+**Fix:** Qwen3: `hermes` + `qwen3`; Qwen3.5/3.6/3.8: `qwen3_coder` + `qwen3`; Qwen3-Coder: `qwen3_coder`. Override with `--tool-call-parser` / `--reasoning-parser`.
+
+### TLS "unable to get local issuer certificate"
+
+**Cause:** Node (Claude Code / opencode) does not trust the certificate chain of the model route.
+
+**Fix:** Point `NODE_EXTRA_CA_CERTS` at a CA bundle that exists in the container. Dev Spaces demo: the automount Secret sets `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` by default (override with `DEVSPACES_CA_PATH=... ./demo/devspaces-claude-demo/deploy.sh`). It is only set when the ingress certificate is not publicly trusted; on the 2026-12-03 live test the certificate was public, so no CA was needed and this path stayed untested. Workbench image: `/etc/pki/tls/custom-certs/ca-bundle.crt` (mounted by RHOAI). The wrapper unsets the variable if the file is missing; never set `NODE_TLS_REJECT_UNAUTHORIZED=0`.
+
+### opencode returns 403
+
+**Cause:** The model URL is missing `/v1`.
+
+**Fix:** Use a URL ending in `/v1`.
+
+### Workspaces restart after `--rotate-tokens`
+
+**Cause:** Expected: new tokens are copied into each user's automount Secret.
+
+**Fix:** None.
+
+Live-tested 2026-12-03 on OCP 4.22.22 / RHOAI 3.5.4 / Dev Spaces 3.31. Entries below come from that run.
+
+### Dev Spaces operator wait times out — unapproved shared InstallPlan (TRK-026)
+
+**Cause:** The toolkit pins `servicemeshoperator3` to Manual install-plan approval in `openshift-operators`. OLM shares InstallPlans per namespace, so the Dev Spaces InstallPlan also needs manual approval. It bundled DevWorkspace 1.1.1 and a pending Service Mesh 3.5.0 to 3.5.1 upgrade.
+
+**Fix:** `install_devspaces_operator` (`lib/functions/operators.sh`) detects an unapproved plan, prints the bundled CSVs and stops. Review the bundled CSV list first, then approve:
+
+```bash
+oc get installplan -n openshift-operators
+oc patch installplan <name> -n openshift-operators --type merge -p '{"spec":{"approved":true}}'
+```
+
+Or re-run with `DEVSPACES_APPROVE_INSTALLPLAN=true`.
+
+### New InferenceService pod stays Pending after a change, old pod keeps serving the old config (single GPU) (TRK-027)
+
+**Cause:** KServe RawDeployment defaults to `RollingUpdate`. With no spare GPU, any ISVC change leaves a Pending surge pod while the old pod keeps serving. The coding-demo model already sets `deploymentStrategy: Recreate`.
+
+**Fix:** For other ISVCs:
+
+```bash
+oc patch isvc <name> -n <ns> --type merge -p '{"spec":{"predictor":{"deploymentStrategy":{"type":"Recreate"}}}}'
+```
+
+### Claude Code answers contain raw `<think>` text after tool results (TRK-028)
+
+**Cause:** Qwen3 on Red Hat vLLM emitted `<think>` text in the answer after tool results, even with `--reasoning-parser=qwen3`.
+
+**Fix:** The demo now defaults the model to `--default-chat-template-kwargs={"enable_thinking": false}`. Pass `--enable-thinking` to `demo/devspaces-claude-demo/deploy.sh` to keep thinking on.
+
+### Old token still works right after `--rotate-tokens`
+
+**Cause:** `--rotate-tokens` recreates the per-user ServiceAccount (recreating only the legacy token Secret yields an identical token). The model's auth proxy caches results, so the old token keeps working for about 1-2 minutes.
+
+**Fix:** Wait 1-2 minutes. Restart running workspaces to pick up the new token.
+
+### No Route for the coding model (workspaces fall back to the internal URL)
+
+**Cause:** `networking.kserve.io/visibility: exposed` was set as an annotation. It must be a label on the InferenceService; an annotation creates no Route.
+
+**Fix:** Set it as a label: `oc label isvc <name> -n <ns> networking.kserve.io/visibility=exposed`.
+
+### opencode via MaaS returns 429 immediately
+
+**Cause:** The default `qwen3-8b-free` tier allows 100 tokens/min and opencode's first prompt is large.
+
+**Fix:** Use a premium-tier subscription key. The toolkit's MaaS qwen3-8b has no reasoning parser, so `<think>` text appears in opencode output (TRK-028).
+
+### OpenRouter external model returns 404 HTML through MaaS
+
+**Cause:** The provider path is `/v1/chat/completions`. OpenRouter serves `/api/v1/chat/completions`, so a cluster configured with the former fails even with a valid key.
+
+**Fix:** Use `--path /api/v1/chat/completions` (the `openrouter` preset value; verified through MaaS).
 
 ---
 

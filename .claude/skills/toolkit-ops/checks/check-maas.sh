@@ -95,7 +95,12 @@ else
         target="${r%%/*}/$(echo "$refs" | jq -r --arg ns "${r%%/*}" --arg n "${r#*/}" '.items[] | select(.metadata.namespace==$ns and .metadata.name==$n) | .spec.modelRef.name // .metadata.name')"
         if [[ ",$stopped," == *",$target,"* ]]; then stoppedrefs="${stoppedrefs:+$stoppedrefs,}$r"; else broken="${broken:+$broken,}$r"; fi
     done
-    if [ -n "$broken" ]; then record maas models FAIL "MaaSModelRefs not Ready: $broken" "Check the backing LLMInferenceService (check-serving.sh)"
+    brokenfix="Check the backing LLMInferenceService (check-serving.sh)"
+    for r in ${broken//,/ }; do
+        rkind="$(echo "$refs" | jq -r --arg ns "${r%%/*}" --arg n "${r#*/}" '.items[] | select(.metadata.namespace==$ns and .metadata.name==$n) | .spec.modelRef.kind // ""')"
+        if [ "$rkind" = "ExternalModel" ]; then brokenfix="Check ExternalProvider/ExternalModel status and provider secret label (ipp-managed on 3.5); for LLMInferenceService-backed refs use check-serving.sh"; break; fi
+    done
+    if [ -n "$broken" ]; then record maas models FAIL "MaaSModelRefs not Ready: $broken" "$brokenfix"
     elif [ -n "$stoppedrefs" ]; then record maas models WARN "MaaSModelRefs not Ready because the model is stopped on purpose (serving.kserve.io/stop=true): $stoppedrefs" "Start the model before using it through MaaS (user approval)"
     else record maas models PASS "$n MaaSModelRef(s) Ready"; fi
 fi

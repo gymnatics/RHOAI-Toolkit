@@ -1,0 +1,72 @@
+# OPTIONAL variant (--with-claude): the opencode workbench image plus Claude Code.
+# DEMO ONLY: Anthropic does not support Claude Code with non-Claude models. Claude Code is proprietary: it is
+# downloaded from the npm registry on the cluster at a pinned version + integrity and never vendored or
+# pushed externally.
+# Adapted from https://github.com/cbtham/RHAI-Workbench (experimental/) with the author's permission;
+# modified (see ../NOTICE).
+#
+# The final FROM below is a placeholder: the BuildConfig sets dockerStrategy.from to the ImageStreamTag
+# codeserver-opencode:<tag> built by the first BuildConfig, and OpenShift replaces the LAST FROM with it.
+# [verify live] that the replacement hits the final stage; otherwise the build fails closed (placeholder
+# cannot be pulled).
+#
+# npm package shape (see demo/lib/coding-agents/versions.conf): the main package is a launcher; the native
+# binary ships in @anthropic-ai/claude-code-linux-x64. Both tarballs are verified (sha512 integrity) and the
+# native binary is extracted directly: no npm postinstall runs and no Node runtime is needed to run it.
+#
+# Build context (assembled by deploy.sh): this file as Containerfile, bin/claude-wrapper.sh, config/.
+
+# -----------------------------------------------------------------------------------------------
+# Stage 1 - download and verify on a UBI Node.js image (the code-server base has no npm).
+# -----------------------------------------------------------------------------------------------
+FROM registry.redhat.io/ubi9/nodejs-22 AS staging
+ARG CLAUDE_CODE_VERSION
+ARG CLAUDE_CODE_NPM_INTEGRITY
+ARG CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY
+USER 0
+WORKDIR /staging
+COPY bin/claude-wrapper.sh config/claude-managed-settings.json config/claude-managed-CLAUDE.md ./
+RUN set -eu \
+ && test -n "${CLAUDE_CODE_VERSION}" && test -n "${CLAUDE_CODE_NPM_INTEGRITY}" && test -n "${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY}" \
+ && mkdir -p npm && cd npm \
+ && { npm pack --silent "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@anthropic-ai/claude-code-linux-x64@${CLAUDE_CODE_VERSION}" || { echo "npm pack failed (registry.npmjs.org reachable?)" >&2; exit 1; }; } \
+ && main="anthropic-ai-claude-code-${CLAUDE_CODE_VERSION}.tgz" \
+ && plat="anthropic-ai-claude-code-linux-x64-${CLAUDE_CODE_VERSION}.tgz" \
+ && got_main="sha512-$(openssl dgst -sha512 -binary "$main" | base64 -w0)" \
+ && got_plat="sha512-$(openssl dgst -sha512 -binary "$plat" | base64 -w0)" \
+ && [ "$got_main" = "${CLAUDE_CODE_NPM_INTEGRITY}" ] || { echo "main package integrity mismatch: $got_main" >&2; exit 1; } \
+ && [ "$got_plat" = "${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY}" ] || { echo "linux-x64 package integrity mismatch: $got_plat" >&2; exit 1; } \
+ && mkdir -p /staging/libexec /staging/etc/claude-code \
+ && tar -xzf "$plat" --no-same-owner -C /staging/npm package/claude \
+ && install -m 0755 /staging/npm/package/claude /staging/libexec/claude \
+ && cd /staging && rm -rf /staging/npm \
+ && python3 -I -c 'import json, sys; json.load(open(sys.argv[1]))' claude-managed-settings.json \
+ && install -m 0644 claude-managed-settings.json etc/claude-code/managed-settings.json \
+ && install -m 0644 claude-managed-CLAUDE.md etc/claude-code/CLAUDE.md \
+ && install -m 0755 claude-wrapper.sh claude-wrapper \
+ && HOME=/staging/home DISABLE_AUTOUPDATER=1 /staging/libexec/claude --version
+
+# -----------------------------------------------------------------------------------------------
+# Stage 2 - opencode workbench image + COPY layers + environment. No RUN.
+# -----------------------------------------------------------------------------------------------
+FROM codeserver-opencode-base
+ARG CLAUDE_CODE_VERSION
+ARG BUILD_COMMIT=""
+
+LABEL name="codeserver-opencode-claude-workbench" \
+      summary="OpenShift AI code-server workbench with opencode and Claude Code (demo, not supported by Anthropic)" \
+      io.k8s.display-name="Code Server + opencode + Claude Code | CPU | Python 3.12" \
+      org.opencontainers.image.revision="${BUILD_COMMIT}" \
+      claude-code.version="${CLAUDE_CODE_VERSION}"
+
+COPY --from=staging --chown=0:0 /staging/libexec/claude /usr/local/libexec/claude-code/claude
+COPY --from=staging --chown=0:0 /staging/claude-wrapper /usr/local/bin/claude
+COPY --from=staging --chown=0:0 /staging/etc/claude-code /etc/claude-code
+
+# The wrapper maps RHOAI_MODEL_* (or the Claude-only CLAUDE_MODEL_* overrides) to Claude Code's variables.
+# TLS verification is never disabled; NODE_EXTRA_CA_CERTS is already set by the opencode image.
+ENV DISABLE_AUTOUPDATER=1 \
+    DISABLE_TELEMETRY=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+
+USER 1001

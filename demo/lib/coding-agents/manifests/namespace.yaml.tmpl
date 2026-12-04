@@ -1,0 +1,9 @@
+# Variables (explicit envsubst list): NAMESPACE
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    opendatahub.io/dashboard: "true"

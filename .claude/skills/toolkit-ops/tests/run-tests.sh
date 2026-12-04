@@ -113,6 +113,20 @@ PY
 MOCK_OC_FIXTURE="$WORK/fixture-stopped.json" run maas-stopped check-maas.sh --no-diagnose
 expect "$WORK/maas-stopped.tsv" maas models WARN
 
+# Variant: a not-Ready MaaSModelRef backed by an ExternalModel -> FAIL with the ExternalProvider/secret-label hint
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-external.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+for r in f["resources"]:
+    if r["metadata"].get("name") == "simulator" and r["kind"] == "MaaSModelRef":
+        r["status"]["conditions"] = [{"type": "Ready", "status": "False", "reason": "ExternalProviderNotReady"}]
+        r.setdefault("spec", {})["modelRef"] = {"kind": "ExternalModel", "name": "simulator"}
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-external.json" run maas-external check-maas.sh --no-diagnose
+expect "$WORK/maas-external.tsv" maas models FAIL
+grep -q 'provider secret label (ipp-managed' "$WORK/maas-external.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: ExternalModel hint missing"; }
+
 run serving check-serving.sh --probe
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator" PASS
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator-probe" PASS

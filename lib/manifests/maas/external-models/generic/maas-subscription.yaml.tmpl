@@ -1,0 +1,24 @@
+# Variables: EM_SUBSCRIPTION_NAME EM_MAAS_NAMESPACE EM_MODEL_NAME EM_NAMESPACE
+# EM_TOKEN_LIMITS_BLOCK EM_OWNER_GROUPS_BLOCK EM_OWNER_USERS_BLOCK EM_PRIORITY
+# Block variables are rendered from fragments/ (indentation baked in).
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSSubscription
+metadata:
+  name: "${EM_SUBSCRIPTION_NAME}"
+  namespace: "${EM_MAAS_NAMESPACE}"
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/external-model: "${EM_MODEL_NAME}"
+spec:
+  modelRefs:
+    - name: "${EM_MODEL_NAME}"
+      namespace: "${EM_NAMESPACE}"
+      tokenRateLimits:
+${EM_TOKEN_LIMITS_BLOCK}
+  owner:
+    groups:
+${EM_OWNER_GROUPS_BLOCK}
+    users:
+${EM_OWNER_USERS_BLOCK}
+  priority: ${EM_PRIORITY}

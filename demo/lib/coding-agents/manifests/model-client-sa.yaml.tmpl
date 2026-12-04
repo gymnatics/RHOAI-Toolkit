@@ -1,0 +1,26 @@
+# Per-user model client identity: ServiceAccount + manually created legacy token Secret.
+# Variables (explicit envsubst list): NAMESPACE SA_NAME COMPONENT
+# The token is a legacy kubernetes.io/service-account-token (no expiry); scope is limited by the Role
+# (get on one InferenceService). Rotate with --rotate-tokens.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ${SA_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: ${COMPONENT}
+    app.kubernetes.io/managed-by: rhoai-toolkit
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ${SA_NAME}-token
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: ${COMPONENT}
+    app.kubernetes.io/managed-by: rhoai-toolkit
+  annotations:
+    kubernetes.io/service-account.name: ${SA_NAME}
+type: kubernetes.io/service-account-token

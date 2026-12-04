@@ -19,9 +19,9 @@ Every script in `scripts/`, categorized by function. For each: filename, one-lin
 | Script | Purpose | Key Flags |
 |--------|---------|-----------|
 | `setup-maas.sh` | Phased MaaS platform setup: RHCL → Gateway → PostgreSQL → DSC (version-branched 3.4 vs 3.5) | `--from-phase <N>`, `--diagnose`, `--enable-redis`, `--enable-observability` |
-| `diagnose-maas.sh` | Check the BU guide's 11 post-upgrade issues; optionally auto-fix the safe ones | `--fix`, `--json` |
+| `diagnose-maas.sh` | Check the BU guide's 11 post-upgrade issues; optionally auto-fix the safe ones. Check 2 PASSes migrated legacy ExternalModels (never delete one without `--cascade=orphan`, RHAI-135116) and adds record `external-provider-secret-label` (FAIL Medium when an ExternalProvider secret lacks `inference.llm-d.ai/ipp-managed`; MaaSModelRef can still show Ready; `--fix` applies the label) | `--fix`, `--json` |
 | `verify-maas.sh` | 6-phase E2E verification (infra health → simulator deploy → API → auth → rate limit → cleanup) | `--no-cleanup`, `--cleanup-only` |
-| `cleanup-maas.sh` | Reverse-order MaaS teardown (models → external models → OIDC → platform → gateway → operators) | `--dry-run`, `--yes`, `--keep-operators`, `--from-phase <N>` |
+| `cleanup-maas.sh` | Reverse-order MaaS teardown (models → external models → OIDC → platform → gateway → operators). Removes generated external models by label `rhoai-toolkit.io/external-model` / `rhoai-toolkit.io/external-provider` | `--dry-run`, `--yes`, `--keep-operators`, `--from-phase <N>` |
 | `setup-maas-oidc.sh` | Deploy demo Keycloak + configure external OIDC on MaaS tenant (or BYO IdP) | `--configure-only`, `--client-id <id>`, `--issuer-url <url>`, `--ttl <s>`, `--cleanup`, `--test` |
 | `fix-kuadrant-istio.sh` | Fix Kuadrant "MissingDependency" for Istio (approve Service Mesh InstallPlans, create Istio/IstioCNI, restart) | *(no flags — fully automatic)* |
 | `setup-llmd.sh` | Set up llm-d prerequisites: GatewayClass, Gateway, LeaderWorkerSetOperator | *(no flags)* |
@@ -32,7 +32,7 @@ Every script in `scripts/`, categorized by function. For each: filename, one-lin
 | Script | Purpose | Key Flags |
 |--------|---------|-----------|
 | `deploy-maas-model.sh` | Deploy a model from `lib/manifests/maas/models/{model}/` via Kustomize with GPU auto-detection | `--model <name\|auto>`, `-n <namespace>`, `--delete`, `--disconnected-registry <host>` |
-| `deploy-external-model.sh` | Deploy OpenAI/Gemini/Bedrock external model through MaaS gateway | `--provider <openai\|gemini\|bedrock>`, `--api-key <key>`, `--delete`, `--force` |
+| `deploy-external-model.sh` | Dynamic external model through the MaaS gateway (RHOAI 3.5, TP): renders ExternalProvider, ExternalModel, MaaSModelRef, MaaSSubscription and MaaSAuthPolicy from flags or interactive prompts using `lib/manifests/maas/external-models/generic/*.yaml.tmpl`; presets in `lib/manifests/maas/external-models/presets/{openai,gemini,bedrock,anthropic,openrouter}.conf`. Legacy `--provider openai\|gemini\|bedrock` still works (parity with the static manifests enforced by `tests/test-external-model-render.sh`). Only port 443/TLS. Warnings: non-`openai-chat` formats are not metered by MaaS token limits; `--api-format messages` enables `x-api-key` cluster-wide. The OpenRouter preset path `/api/v1/chat/completions` was verified live through MaaS on RHOAI 3.5.4 (2026-12-03); `/v1/chat/completions` returns 404. | `--provider\|--preset <name>`, `--name`, `--provider-type`, `--endpoint <host>`, `--path`, `--api-format <openai-chat\|messages\|openai-responses\|vertex-messages>`, `--target-model`, `--token-limit <N/W>` (repeatable; window `s\|m\|h`, 1-9999, e.g. `24h` not `1d`), `--group/--user`, `--auth-group/--auth-user`, `--priority`, `--skip-governance`, `--api-key-file <file>` (or env `EXTERNAL_MODEL_API_KEY`, or hidden prompt; `--api-key` deprecated, visible in process list), `--auth-type <apikey\|simple\|sigv4\|oauth2>` (non-apikey: bring your own `--secret-name`), `--dry-run [--output-dir <dir>]`, `--rhoai-version`, `--list-providers`, `--delete [--keep-provider]`, `--yes`, `--force`. Make target: `make deploy-external-model ARGS='...'` |
 | `deploy-llmd-model.sh` | Interactive model deployment — auto-detects runtimes, catalogs models, configures resources | *(interactive — no CLI flags)* |
 | `serve-model.sh` | Deploy model from S3/PVC/OCI with vLLM or vLLM-Omni runtime | `<mode> <name> <model_path> [extra_vllm_args]`; env: `NAMESPACE`, `RUNTIME=vllm\|omni`, `MAAS_PUBLISH=true` |
 | `download-model.sh` | Download HuggingFace model(s) to S3 (MinIO/SeaweedFS) or PVC | `<s3\|pvc> <model1> [model2…]`; env: `HF_TOKEN`, `NAMESPACE`, `MINIO_NAMESPACE`, `BUCKET_NAME` |
@@ -158,4 +158,5 @@ Every script in `scripts/`, categorized by function. For each: filename, one-lin
 - Scripts check for existing resources before creating
 - Most scripts require `oc login` to an OpenShift cluster
 - Run from the repository root directory
+- Offline test: `tests/test-external-model-render.sh` (59 tests; renders `deploy-external-model.sh` output and checks parity with the static external-model manifests)
 - See `docs/TROUBLESHOOTING.md` for common issues

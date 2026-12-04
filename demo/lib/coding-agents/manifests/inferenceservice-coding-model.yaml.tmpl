@@ -1,0 +1,54 @@
+# Dedicated coding model: Qwen3-8B FP8 on vLLM (KServe RawDeployment), token-authenticated.
+# Variables (explicit envsubst list): NAMESPACE MODEL_NAME MODEL_URI MAX_MODEL_LEN TOOL_PARSER_ARGS CPU_LIMIT MEMORY_LIMIT
+# TOOL_PARSER_ARGS is a pre-indented block of YAML list items (see ca_parser_args_yaml in coding-agents.sh).
+# FP8 weights need compute capability >= 8 (affinity below). Requires ServingRuntime vllm-cuda-runtime
+# (installed from the RHOAI template vllm-cuda-runtime-template by ca_ensure_vllm_runtime).
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: ${MODEL_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    opendatahub.io/dashboard: 'true'
+    networking.kserve.io/visibility: exposed
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: model
+    app.kubernetes.io/managed-by: rhoai-toolkit
+  annotations:
+    serving.kserve.io/deploymentMode: RawDeployment
+    security.opendatahub.io/enable-auth: "true"
+    openshift.io/display-name: ${MODEL_NAME}
+spec:
+  predictor:
+    # Recreate, not RollingUpdate: the model takes a whole GPU, so a surge pod can never schedule
+    # on a cluster without a spare GPU and the rollout deadlocks.
+    deploymentStrategy:
+      type: Recreate
+    tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+          - matchExpressions:
+            - key: nvidia.com/gpu.compute.major
+              operator: Gt
+              values: ["7"]
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: vllm-cuda-runtime
+      storageUri: ${MODEL_URI}
+      args:
+      - --max-model-len=${MAX_MODEL_LEN}
+      ${TOOL_PARSER_ARGS}
+      resources:
+        requests:
+          cpu: "2"
+          memory: 12Gi
+        limits:
+          cpu: "${CPU_LIMIT}"
+          memory: ${MEMORY_LIMIT}
+          nvidia.com/gpu: "1"

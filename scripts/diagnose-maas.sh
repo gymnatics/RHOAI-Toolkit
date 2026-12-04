@@ -19,6 +19,7 @@
 #   - Issue 7: WASM auth timeout             -> set AUTH_SERVICE_TIMEOUT=2s
 #   - Issue 3: gateway namespace label       -> label required namespaces
 #   - Issue 11: stale WASM shim auth-cache   -> restart the gateway pod
+#   - Issue 2: ExternalProvider secret label -> label ipp-managed=true (3.5 IPP)
 # All other issues are reported only -- they require judgment calls (e.g.
 # removing MCP Lifecycle Operator disables MCP server support) or upstream
 # fixes that don't exist yet (Issue 8).
@@ -105,17 +106,76 @@ fi
 ################################################################################
 # Issue 2: ExternalModel Migration - dotted secret names (RHOAIENG-89784)
 ################################################################################
-print_step "[2/11] ExternalModel migration (dotted secret names)..."
+print_step "[2/11] ExternalModel migration + provider secret label..."
 old_ext_models=$(oc get externalmodel.maas.opendatahub.io -A --no-headers 2>/dev/null | wc -l | tr -d ' ')
 if [ "$old_ext_models" -eq 0 ] 2>/dev/null; then
     record "external-model-migration" "N/A" "-" "No externalmodel.maas.opendatahub.io resources found"
 else
-    dotted_secrets=$(oc get secrets -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name' --no-headers 2>/dev/null \
-        | awk '$2 ~ /\./ && $2 !~ /^sh\.helm/ && $2 !~ /dockercfg/ && $2 !~ /^builder-/ && $2 !~ /^deployer-/ && $2 !~ /token-/ {print}' | wc -l | tr -d ' ')
     if [ "$IS_35" = true ]; then
-        record "external-model-migration" "FAIL" "Medium" "$old_ext_models legacy ExternalModel(s) found on 3.5+ -- must be manually recreated as ExternalProvider+ExternalModel (inference.opendatahub.io). Dotted secrets found: $dotted_secrets (see docs/TROUBLESHOOTING.md)"
+        # 3.5 GA auto-migrates legacy CRs (IPP migrator, RHAI-126080): the new
+        # inference.opendatahub.io objects are owned by the legacy CR, so the
+        # legacy CR must stay (RHAI-135116).
+        unmigrated=()
+        while read -r lns lname lphase; do
+            [ -z "$lname" ] && continue
+            migrated=false
+            [ "$lphase" = "Migrated" ] && migrated=true
+            if [ "$migrated" = false ]; then
+                cnt=$(oc get externalmodels.inference.opendatahub.io -A -l "inference.opendatahub.io/migrated-from=$lname" --no-headers 2>/dev/null | wc -l | tr -d ' ')
+                [ "${cnt:-0}" -gt 0 ] && migrated=true
+            fi
+            [ "$migrated" = false ] && unmigrated+=("$lns/$lname")
+        done < <(oc get externalmodel.maas.opendatahub.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' 2>/dev/null)
+        if [ ${#unmigrated[@]} -eq 0 ]; then
+            record "external-model-migration" "PASS" "-" "$old_ext_models legacy ExternalModel(s) migrated; legacy CR owns the live objects -- never delete it without --cascade=orphan (RHAI-135116)"
+        else
+            dotted_note=""
+            rhoai_patch=$(printf '%s' "${RHOAI_VERSION:-}" | cut -d. -f3 | tr -dc '0-9')
+            if [ "${RHOAI_MINOR_VERSION:-5}" -eq 5 ] 2>/dev/null && [ "${rhoai_patch:-0}" -lt 1 ] 2>/dev/null; then
+                dotted_secrets=$(oc get secrets -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name' --no-headers 2>/dev/null \
+                    | awk '$2 ~ /\./ && $2 !~ /^sh\.helm/ && $2 !~ /dockercfg/ && $2 !~ /^builder-/ && $2 !~ /^deployer-/ && $2 !~ /token-/ {print}' | wc -l | tr -d ' ')
+                dotted_note=" Dotted secret names are fixed in 3.5.1 (RHAI-127724); found: $dotted_secrets."
+            fi
+            record "external-model-migration" "FAIL" "Medium" "Not migrated: ${unmigrated[*]}. Recreate with scripts/deploy-external-model.sh --name <n> ..., then delete the legacy CR with: oc delete externalmodel.maas.opendatahub.io <n> -n <ns> --cascade=orphan.$dotted_note"
+        fi
     else
         record "external-model-migration" "PASS" "-" "$old_ext_models ExternalModel(s) using correct 3.4 API (maas.opendatahub.io)"
+    fi
+fi
+
+# Provider secret label: on 3.5 the payload-processing (IPP) ext-proc only injects
+# credentials from secrets labelled inference.llm-d.ai/ipp-managed=true. A wrong
+# label (e.g. the 3.4 bbr-managed) leaves MaaSModelRef Ready but inference fails.
+# Skipped when IPP is absent (3.6 Praxis).
+if oc get deploy payload-processing -n openshift-ingress &>/dev/null; then
+    bad_secrets=()
+    bad_fixable=()
+    total_providers=0
+    while read -r pns pname psecret; do
+        [ -z "$psecret" ] && continue
+        total_providers=$((total_providers + 1))
+        if ! oc get secret "$psecret" -n "$pns" &>/dev/null; then
+            bad_secrets+=("$pns/$psecret(missing)")
+            continue
+        fi
+        plabel=$(oc get secret "$psecret" -n "$pns" -o jsonpath='{.metadata.labels.inference\.llm-d\.ai/ipp-managed}' 2>/dev/null)
+        if [ "$plabel" != "true" ]; then
+            bad_secrets+=("$pns/$psecret")
+            bad_fixable+=("$pns/$psecret")
+        fi
+    done < <(oc get externalproviders.inference.opendatahub.io -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.spec.auth.secretRef.name}{"\n"}{end}' 2>/dev/null)
+    if [ "$total_providers" -eq 0 ]; then
+        record "external-provider-secret-label" "N/A" "-" "No ExternalProvider resources found"
+    elif [ ${#bad_secrets[@]} -eq 0 ]; then
+        record "external-provider-secret-label" "PASS" "-" "All ExternalProvider secrets carry inference.llm-d.ai/ipp-managed=true"
+    else
+        record "external-provider-secret-label" "FAIL" "Medium" "Credentials not injected (MaaSModelRef may still show Ready): secret(s) missing inference.llm-d.ai/ipp-managed=true: ${bad_secrets[*]}"
+        if [ "$FIX" = true ] && [ ${#bad_fixable[@]} -gt 0 ]; then
+            for sref in "${bad_fixable[@]}"; do
+                oc label secret "${sref#*/}" -n "${sref%%/*}" inference.llm-d.ai/ipp-managed=true --overwrite &>/dev/null
+            done
+            print_fixed "Labeled provider secrets ipp-managed: ${bad_fixable[*]}"
+        fi
     fi
 fi
 
@@ -384,7 +444,7 @@ else
     echo -e "Failures: ${RED}${fail_count}${NC}  Warnings: ${YELLOW}${warn_count}${NC}  Total checks: ${#RESULTS[@]}"
     if [ "$FIX" = false ] && [ $fail_count -gt 0 ]; then
         echo ""
-        echo -e "${CYAN}Re-run with --fix to auto-apply safe fixes (payload-processing OOM, WASM timeout, gateway labels, stale WASM shim cache).${NC}"
+        echo -e "${CYAN}Re-run with --fix to auto-apply safe fixes (payload-processing OOM, WASM timeout, gateway labels, stale WASM shim cache, ExternalProvider secret labels).${NC}"
     fi
     echo ""
 fi

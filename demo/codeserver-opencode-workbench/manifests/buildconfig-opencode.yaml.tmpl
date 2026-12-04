@@ -1,0 +1,56 @@
+# On-cluster binary build of the opencode workbench image.
+# Variables (explicit envsubst list): NAMESPACE BASE_IMAGE RHOAI_TAG OPENCODE_VERSION OPENCODE_SHA256
+#   OPENCODE_EXT_VERSION OPENCODE_EXT_SHA256 BUILD_COMMIT EXTENSIONS_GALLERY
+# `oc start-build --build-arg` is ignored for binary builds, hence buildArgs here. Output tag = RHOAI tag.
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: codeserver-opencode
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: workbench-image
+    app.kubernetes.io/managed-by: rhoai-toolkit
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: codeserver-opencode
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: workbench-image
+    app.kubernetes.io/managed-by: rhoai-toolkit
+spec:
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Containerfile
+      buildArgs:
+      - name: BASE_IMAGE
+        value: "${BASE_IMAGE}"
+      - name: OPENCODE_VERSION
+        value: "${OPENCODE_VERSION}"
+      - name: OPENCODE_SHA256
+        value: "${OPENCODE_SHA256}"
+      - name: OPENCODE_EXT_VERSION
+        value: "${OPENCODE_EXT_VERSION}"
+      - name: OPENCODE_EXT_SHA256
+        value: "${OPENCODE_EXT_SHA256}"
+      - name: BUILD_COMMIT
+        value: "${BUILD_COMMIT}"
+      - name: EXTENSIONS_GALLERY
+        value: '${EXTENSIONS_GALLERY}'
+  output:
+    to:
+      kind: ImageStreamTag
+      name: codeserver-opencode:${RHOAI_TAG}
+  resources:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      memory: 4Gi
