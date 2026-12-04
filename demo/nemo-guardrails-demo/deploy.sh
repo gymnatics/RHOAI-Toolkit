@@ -46,6 +46,7 @@ EVAL_MODE=false
 EVAL_NAME="nemo-eval"
 EVAL_CONFIGS=""
 EVAL_FAIL_CLOSED=false
+EVAL_INSECURE=false
 EVAL_TARGET=""
 EVAL_OUT=""
 NO_LLM=false
@@ -61,18 +62,20 @@ while [[ $# -gt 0 ]]; do
         --eval) EVAL_MODE=true; shift ;;
         --config) EVAL_CONFIGS="$2"; shift 2 ;;
         --fail-closed) EVAL_FAIL_CLOSED=true; shift ;;
+        --eval-insecure) EVAL_INSECURE=true; shift ;;
         --eval-target) EVAL_TARGET="$2"; shift 2 ;;
         --eval-out) EVAL_OUT="$2"; shift 2 ;;
         --no-llm) NO_LLM=true; shift ;;
         -h|--help)
             echo "Usage: $0 [-n namespace] [--name NAME] [--selfcheck [--model-url URL --model-name ID]] [--delete]"
-            echo "       $0 --eval [--config ID[,ID]] [--fail-closed] [--eval-target NAME] [--eval-out DIR] [--no-llm]"
+            echo "       $0 --eval [--config ID[,ID]] [--fail-closed] [--eval-insecure] [--eval-target NAME] [--eval-out DIR] [--no-llm]"
             echo "                 [--model-url URL --model-name ID] [-n namespace]"
             echo ""
             echo "Evaluation flags (deploys CR 'nemo-eval' unless --eval-target is given, then scores eval/prompts.jsonl):"
             echo "  --eval               Run the labelled evaluation instead of the normal demo deploy"
             echo "  --config ID[,ID]     Config ids to evaluate: builtin, selfcheck, layered, outage (default: all loaded except outage)"
             echo "  --fail-closed        Headline metrics treat errors as blocked (fail-open and fail-closed are both reported)"
+            echo "  --eval-insecure      Skip TLS verification of the route (default: verify with system roots + cluster ingress CA)"
             echo "  --eval-target NAME   Evaluate the default config of an existing CR (e.g. nemo-quickstart); deploys nothing"
             echo "  --eval-out DIR       Report directory (default: eval/reports/<timestamp>)"
             echo "  --no-llm             Skip the model-backed configs (builtin + outage only)"
@@ -166,7 +169,7 @@ if [ "$EVAL_MODE" = true ]; then
     fi
 
     eval_rc=0
-    run_nemo_guardrails_eval "$NAMESPACE" "$EVAL_NAME" "$EVAL_CONFIGS" "$EVAL_FAIL_CLOSED" "$EVAL_OUT" "$EVAL_TARGET" || eval_rc=$?
+    NEMO_EVAL_INSECURE="$EVAL_INSECURE" run_nemo_guardrails_eval "$NAMESPACE" "$EVAL_NAME" "$EVAL_CONFIGS" "$EVAL_FAIL_CLOSED" "$EVAL_OUT" "$EVAL_TARGET" || eval_rc=$?
     exit "$eval_rc"
 fi
 

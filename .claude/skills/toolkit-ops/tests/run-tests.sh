@@ -135,10 +135,11 @@ expect "$WORK/serving.tsv" serving "isvc:maas-models/bge-m3" INFO
 run demos check-demos.sh
 expect "$WORK/demos.tsv" demo:open-webui-demo deploy:open-webui PASS
 expect "$WORK/demos.tsv" demo:open-webui-demo route:open-webui PASS
-expect "$WORK/demos.tsv" demo:open-webui-demo probe:open-webui PASS
-expect "$WORK/demos.tsv" demo:nemo-guardrails-demo probe:nemo-quickstart PASS
-expect "$WORK/demos.tsv" demo:nemo-guardrails-eval probe:nemo-eval PASS
-expect "$WORK/demos.tsv" demo:lemonade-stand-demo probe:lemonade-stand FAIL
+expect "$WORK/demos.tsv" demo:open-webui-demo probe:open-webui:openwebui PASS
+expect "$WORK/demos.tsv" demo:nemo-guardrails-demo probe:nemo-quickstart:nemo PASS
+expect "$WORK/demos.tsv" demo:nemo-guardrails-demo probe:nemo-quickstart:nemo-auth PASS
+expect "$WORK/demos.tsv" demo:nemo-guardrails-eval probe:nemo-eval:nemo-auth PASS
+expect "$WORK/demos.tsv" demo:lemonade-stand-demo probe:lemonade-stand:lemonade-chat FAIL
 grep -q 'chat error: Backend error (401)' "$WORK/demos.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: lemonade 401 not reported"; }
 expect "$WORK/demos.tsv" demo:n8n-demo deployed SKIP
 grep -q 'pipelines-definition .status.conditions\[?(@.type=="Ready")\].status=False (want True)' "$WORK/demos.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: DSPA jsonpath condition not parsed"; }

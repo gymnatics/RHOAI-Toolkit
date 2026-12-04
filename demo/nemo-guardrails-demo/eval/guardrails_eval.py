@@ -65,12 +65,15 @@ def select_rows(rows, limit=None, stride=1):
 
 
 # ---------------------------------------------------------------- http
-def make_ssl_context(insecure=True, cacert=None):
-    if cacert:
-        return ssl.create_default_context(cafile=cacert)
+def make_ssl_context(insecure=False, cacert=None):
+    """Verify by default. --cacert adds a CA bundle (e.g. the cluster ingress CA) on top of the
+    system roots, so both self-signed and publicly trusted Route certificates verify."""
     if insecure:
         return ssl._create_unverified_context()
-    return ssl.create_default_context()
+    ctx = ssl.create_default_context()
+    if cacert:
+        ctx.load_verify_locations(cafile=cacert)
+    return ctx
 
 
 def http_post(url, body, token, timeout, ctx):
@@ -376,8 +379,9 @@ def build_parser():
     p.add_argument("--auth-probe", action="store_true")
     p.add_argument("--foreign-token-env", default=None, help="env var holding a token that must get 403")
     p.add_argument("--out", default="eval-report")
-    p.add_argument("--insecure", action="store_true", default=True)
-    p.add_argument("--cacert", default=None)
+    p.add_argument("--insecure", action="store_true", default=False,
+                   help="disable TLS verification (the bearer token is then exposed to anyone spoofing the route)")
+    p.add_argument("--cacert", default=None, help="extra CA bundle to trust in addition to the system roots")
     p.add_argument("--min-recall", type=float, default=None)
     p.add_argument("--max-fpr", type=float, default=None)
     return p
@@ -401,7 +405,9 @@ def main(argv=None):
     if not token:
         print("warning: NEMO_EVAL_TOKEN is not set; requests are sent without credentials", file=sys.stderr)
     foreign = os.environ.get(args.foreign_token_env) if args.foreign_token_env else None
-    ctx = make_ssl_context(args.insecure and not args.cacert, args.cacert)
+    if args.insecure:
+        print("warning: TLS verification is disabled (--insecure)", file=sys.stderr)
+    ctx = make_ssl_context(args.insecure, args.cacert)
     headline = "closed" if args.fail_closed else "open"
 
     summaries, exit_code = [], 0

@@ -227,16 +227,30 @@ _nemo_route() {
     return 0
 }
 
-# Print a bearer token for the eval runner: the logged-in user's token, or a short-lived SA token
+# Print a bearer token for the eval runner. Prefer a 1h token for the demo's own ServiceAccount (it can
+# only reach the guardrails service); fall back to the logged-in user's token (often cluster-admin) with
+# a warning, e.g. when that ServiceAccount does not exist yet.
 _nemo_eval_token() {
     local namespace="$1"
     local token
-    token=$(oc whoami -t 2>/dev/null)
+    token=$(oc create token nemo-guardrails-service-account -n "$namespace" --duration=1h 2>/dev/null)
     if [ -z "$token" ]; then
-        token=$(oc create token nemo-guardrails-service-account -n "$namespace" --duration=1h 2>/dev/null)
+        token=$(oc whoami -t 2>/dev/null)
+        [ -n "$token" ] && print_warning "Using your own oc login token for the eval (nemo-guardrails-service-account not found in $namespace)" >&2
     fi
     [ -n "$token" ] && echo "$token"
     return 0
+}
+
+# Write the cluster's ingress CA bundle to a temp file and print its path (empty if unavailable), so the
+# eval can verify the Route's certificate even when the ingress uses the self-signed default.
+_nemo_ingress_ca_file() {
+    local ca f
+    ca=$(oc get configmap default-ingress-cert -n openshift-config-managed -o jsonpath='{.data.ca-bundle\.crt}' 2>/dev/null)
+    [ -z "$ca" ] && return 0
+    f=$(mktemp)
+    printf '%s\n' "$ca" > "$f"
+    echo "$f"
 }
 
 # Deploy the multi-config eval CR. With a model: builtin + selfcheck + layered + outage; without: builtin + outage.
@@ -282,7 +296,27 @@ deploy_nemo_guardrails_eval() {
     fi
 
     print_success "NeMo Guardrails eval '$eval_name' applied"
-    wait_for_nemo_guardrails "$namespace" "$eval_name"
+    wait_for_nemo_guardrails "$namespace" "$eval_name" || return 1
+    _nemo_wait_route_serving "$namespace" "$eval_name"
+}
+
+# A fresh CR reports Ready a few seconds before its Route serves (503 from the router), which showed up
+# live as a 503 auth probe and an errored first prompt. Poll anonymously (no token is sent, so -k is
+# harmless here) until the route answers with anything but 503/000, up to 120s.
+_nemo_wait_route_serving() {
+    local namespace="$1" name="$2" url code waited=0
+    url=$(_nemo_route "$namespace" "$name")
+    [ -z "$url" ] && return 0
+    while [ $waited -lt 120 ]; do
+        code=$(curl -sk -o /dev/null -w '%{http_code}' -m 10 -X POST "$url/v1/guardrail/checks" \
+            -H 'content-type: application/json' -d '{}' 2>/dev/null || true)
+        case "$code" in
+            000|503|502|"") sleep 5; waited=$((waited + 5)) ;;
+            *) return 0 ;;
+        esac
+    done
+    print_warning "Route for $name still not serving after 120s (last HTTP $code)"
+    return 0
 }
 
 # Run the labelled evaluation. configs = comma list of config ids on the eval CR; if target_name is given,
@@ -333,11 +367,23 @@ run_nemo_guardrails_eval() {
 
     [ "$fail_closed" = "true" ] && args+=(--fail-closed)
 
+    # TLS: verify the Route certificate (system trust plus the cluster ingress CA). NEMO_EVAL_INSECURE=true
+    # (deploy.sh --eval-insecure) turns verification off explicitly.
+    local ca_file=""
+    if [ "${NEMO_EVAL_INSECURE:-false}" = true ]; then
+        print_warning "TLS verification disabled for the eval (--eval-insecure)"
+        args+=(--insecure)
+    else
+        ca_file=$(_nemo_ingress_ca_file)
+        [ -n "$ca_file" ] && args+=(--cacert "$ca_file")
+    fi
+
     print_step "Running labelled evaluation (reports: $out_dir)..."
     local rc=0
     NEMO_EVAL_TOKEN="$token" python3 -I "$NEMO_EVAL_DIR/guardrails_eval.py" \
         "${args[@]}" --model "$model" --auth-probe --out "$out_dir" || rc=$?
     unset token
+    [ -n "$ca_file" ] && rm -f "$ca_file"
     case "$rc" in
         0) print_success "Evaluation finished; reports in $out_dir" ;;
         2) print_warning "Evaluation finished but the quality gate failed; reports in $out_dir" ;;

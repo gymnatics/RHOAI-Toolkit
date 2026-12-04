@@ -206,5 +206,32 @@ class DatasetCase(unittest.TestCase):
         self.assertEqual([r["id"] for r in ge.select_rows(data, limit=3, stride=2)], ["0", "2", "4"])
 
 
+class TlsCase(unittest.TestCase):
+    """The runner sends a bearer token, so TLS must be verified unless --insecure is given."""
+
+    def test_default_verifies(self):
+        ctx = ge.make_ssl_context()
+        import ssl
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+
+    def test_insecure_is_explicit(self):
+        import ssl
+        self.assertEqual(ge.make_ssl_context(insecure=True).verify_mode, ssl.CERT_NONE)
+        self.assertFalse(ge.build_parser().parse_args(["--target", "a=http://x"]).insecure)
+
+    def test_cacert_keeps_verification(self):
+        import ssl
+        # A throwaway self-signed CA is not needed: an empty bundle file must fail to load, proving
+        # the cacert path is actually used, while the context stays CERT_REQUIRED.
+        with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as f:
+            f.write("")
+        try:
+            with self.assertRaises(ssl.SSLError):
+                ge.make_ssl_context(cacert=f.name)
+        finally:
+            os.unlink(f.name)
+
+
 if __name__ == "__main__":
     unittest.main()

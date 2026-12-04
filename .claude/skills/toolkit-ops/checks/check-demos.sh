@@ -168,6 +168,8 @@ while IFS='|' read -r demo ns type target cond; do
     res="$(run_check "$ns" "$type" "$target" "$fcond")"
     st="${res%%|*}"; rest="${res#*|}"; msg="${rest%%|*}"; hint="${rest#*|}"
     id="$type:${target}"
+    # Several probes can share a target (nemo-quickstart: PII + auth), so a probe's id carries its kind.
+    [ "$type" = probe ] && [ -n "$fcond" ] && id="$id:$fcond"
     if [ "$st" = "ABSENT" ]; then
         if $first && [ -z "$ONLY" ]; then
             record "demo:$demo" deployed SKIP "not deployed ($msg)"

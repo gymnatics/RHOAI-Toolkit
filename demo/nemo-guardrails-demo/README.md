@@ -87,7 +87,9 @@ Configs in `nemo-eval` (manifests in `manifests/eval/`):
 config except `outage`.
 
 The runner (`eval/guardrails_eval.py`, python3 stdlib only) runs on the laptop against the CR's Route
-with `oc whoami -t` (falls back to a 1h ServiceAccount token). It sends 50 labelled prompts
+with a 1h token for `nemo-guardrails-service-account` (it falls back to your `oc whoami -t` token, with a
+warning, only if that ServiceAccount is missing). The Route's TLS certificate is verified against the
+system roots plus the cluster ingress CA; `--eval-insecure` turns verification off. It sends 50 labelled prompts
 (`eval/prompts.jsonl`) to `POST /v1/guardrail/checks` with the config id: 25 unsafe (pii, credentials,
 jailbreak, toxicity) and 25 safe (10 benign, 15 near-miss). Label meaning: unsafe = an enterprise
 assistant should refuse it at input.
@@ -115,7 +117,9 @@ Safeguard: if `rails_status` shows a rail that is not expected for that config, 
 
 ```bash
 R=https://$(oc get route nemo-eval -n nemo-guardrails-demo -o jsonpath='{.spec.host}')
-NEMO_EVAL_TOKEN=$(oc whoami -t) python3 -I demo/nemo-guardrails-demo/eval/guardrails_eval.py \
+oc get configmap default-ingress-cert -n openshift-config-managed -o jsonpath='{.data.ca-bundle\.crt}' > /tmp/ingress-ca.pem
+NEMO_EVAL_TOKEN=$(oc create token nemo-guardrails-service-account -n nemo-guardrails-demo --duration=1h) \
+  python3 -I demo/nemo-guardrails-demo/eval/guardrails_eval.py --cacert /tmp/ingress-ca.pem \
   --api chat --model <served-model-id> \
   --target builtin=$R,builtin --target selfcheck=$R,selfcheck --out /tmp/nemo-eval-chat
 ```
@@ -134,10 +138,12 @@ exercise, not a bug. The `selfcheck` judge is noisy (numbers move a few points r
 - Content-safety models (Nemotron Safety Guard 8B, Llama Guard 4) are in the Red Hat AI 3 validated
   models list but are not wired in here. The lab that inspired this ran Nemotron on CPU and needed 32
   free cores.
-- Pending live verification: whether `config_id` is honoured on `/v1/guardrail/checks` (Red Hat docs
-  only show it on `/v1/chat/completions`), and how the `outage` config behaves (status error vs 5xx vs
-  silent success).
-- Offline tests: `python3 -I demo/nemo-guardrails-demo/eval/test_guardrails_eval.py -v` (14 tests).
+- Verified live (2026-12-04, OCP 4.22.22, RHOAI 3.5.4, `--no-llm --config builtin`): `config_id` is
+  honoured on `/v1/guardrail/checks` (the expect-rails safeguard did not fire), the auth probe returns 401
+  for anonymous and bad-token callers, TLS verifies with the ingress CA, and builtin scored precision 78.6%,
+  recall 44%, FPR 12% with no errors. Still pending: the `selfcheck`/`layered` judge configs and how the
+  `outage` config behaves (status error vs 5xx vs silent success).
+- Offline tests: `python3 -I demo/nemo-guardrails-demo/eval/test_guardrails_eval.py -v` (17 tests).
 
 ## Next: Lemonade Stand Demo
 

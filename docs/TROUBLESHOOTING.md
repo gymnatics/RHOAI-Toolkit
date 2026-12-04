@@ -1123,9 +1123,15 @@ oc run -it --rm debug --image=registry.access.redhat.com/ubi9/ubi-minimal --rest
 
 ### NeMo Eval — Run Aborts With 401
 
-**Cause:** The token expired, or the kubeconfig is certificate-based so `oc whoami -t` returns no token. The runner then falls back to a 1h ServiceAccount token, which needs `nemo-guardrails-service-account` in the namespace.
+**Cause:** The eval uses a 1h token for `nemo-guardrails-service-account` and only falls back to your `oc whoami -t` token (with a warning) when that ServiceAccount is missing. A 401 means neither token was accepted: the ServiceAccount or its `view` RoleBinding is missing and your own login has expired or is certificate-based. A 503 right after a fresh deploy is the Route not serving yet; the deploy now waits up to 120 s for it.
 
-**Fix:** `oc login` again, or run `demo/nemo-guardrails-demo/deploy.sh` once so the ServiceAccount exists, then re-run `--eval`.
+**Fix:** run `demo/nemo-guardrails-demo/deploy.sh` once so the ServiceAccount and RoleBinding exist (or `oc login` again), then re-run `--eval`.
+
+### NeMo Eval — TLS Certificate Verify Failed
+
+**Cause:** The eval verifies the Route's certificate against the system roots plus the cluster ingress CA (`openshift-config-managed/default-ingress-cert`). A custom ingress certificate from a private CA that is in neither fails verification.
+
+**Fix:** pass the private CA to the runner with `--cacert`, or, on a throwaway cluster only, re-run with `deploy.sh --eval --eval-insecure`. Without verification, anyone who can spoof the Route hostname receives the bearer token.
 
 ### NeMo Eval — `selfcheck` Flags Safe Prompts (False Positives)
 
