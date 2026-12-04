@@ -184,9 +184,11 @@ setup_istio_for_kuadrant() {
     # Fix OCP ingress operator if its ISTIO_VERSION doesn't match a supported version.
     # OCP 4.20 ships with ISTIO_VERSION=v1.26.2 which is EOL in Service Mesh 3.4.0+.
     # The ingress operator creates Istio CRs for GatewayClasses, so the version must be valid.
+    # On ROSA HCP the ingress operator runs in the hosted control plane, so the
+    # deployment is absent; '|| true' keeps set -e from aborting the install.
     local ingress_istio_ver
     ingress_istio_ver=$(oc get deployment ingress-operator -n openshift-ingress-operator \
-        -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="ISTIO_VERSION")].value}' 2>/dev/null)
+        -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="ISTIO_VERSION")].value}' 2>/dev/null || true)
     if [ -n "$ingress_istio_ver" ]; then
         local istio_version_needed
         istio_version_needed=$(oc get istio -A -o jsonpath='{.items[0].spec.version}' 2>/dev/null || echo "v1.30.1")

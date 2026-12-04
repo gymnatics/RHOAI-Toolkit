@@ -1,3 +1,4 @@
+# Rendered equivalent: deploy-external-model.sh --provider bedrock --dry-run (parity enforced by tests/test-external-model-render.sh)
 # RHOAI 3.4 only. Standalone ExternalModel (maas.opendatahub.io API group).
 #   oc create secret generic bedrock-api-key -n external-models \
 #     --from-literal=api-key="$BEDROCK_API_KEY"

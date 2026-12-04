@@ -23,7 +23,8 @@ oc login ...                                             # cluster admin
 | `--dir PATH` / `AIGOV_DEMO_DIR` | Checkout location (default `~/ai-governance-demo`) |
 | `-n NS` | Demo namespace (default `ai-governance-demo`) |
 | `--no-workbench` | Skip creating the JupyterLab workbench |
-| anything else | Passed to `scripts/setup.sh` (e.g. `--gpu-nodes 2`, `--with-loki`, `--no-wait`) |
+| `--brand "Name"` | Fictional bank name shown in the demo (default "Acme Bank"); passed to `scripts/setup.sh` |
+| anything else | Passed to `scripts/setup.sh` (e.g. `--gpu-nodes 2`, `--with-loki`, `--with-assistant`, `--with-audit-portal`, `--no-wait`) |
 
 ## Prerequisites
 

@@ -1,0 +1,31 @@
+# Dev Spaces workspace with Claude Code (and opencode if the image was built with --with-opencode).
+# Opened by raw Git URL: https://<devspaces-host>/#<raw URL of this file>  (printed by deploy.sh).
+# [unverified] raw-devfile factory URL: Dev Spaces normally expects a repository URL; if the raw file URL is
+# rejected, point the factory at the repository (it picks up devfile.yaml at the root) or use --devfile-url.
+#
+# No env here on purpose: RHOAI_MODEL_URL / RHOAI_MODEL_ID / RHOAI_MODEL_CONTEXT / RHOAI_MODEL_TOKEN (and
+# NODE_EXTRA_CA_CERTS when needed) come from the per-user automount Secret ai-coding-model-env that
+# deploy.sh creates in the user's Dev Spaces namespace.
+#
+# The image is built on-cluster by deploy.sh in namespace ai-coding-demo (default). If you deploy with
+# -n <other>, edit the image reference below.
+schemaVersion: 2.2.2
+metadata:
+  name: claude-code-workspace
+  displayName: Claude Code on OpenShift AI (demo, not supported by Anthropic)
+  description: Workspace with Claude Code pointed at a vLLM model served from OpenShift AI.
+components:
+- name: tools
+  container:
+    image: image-registry.openshift-image-registry.svc:5000/ai-coding-demo/claude-code-workspace:stable
+    memoryLimit: 4Gi
+    cpuLimit: "2"
+    mountSources: true
+commands:
+- id: claude-check
+  exec:
+    component: tools
+    commandLine: >-
+      claude --version && curl -sf -o /dev/null -w '%{http_code}\n'
+      -H "Authorization: Bearer $RHOAI_MODEL_TOKEN" "$RHOAI_MODEL_URL/models"
+    label: Check Claude Code and the model endpoint

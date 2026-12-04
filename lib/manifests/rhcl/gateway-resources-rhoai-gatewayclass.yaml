@@ -1,0 +1,40 @@
+# Gateway proxy resource overrides for a MaaS gateway on the RHOAI-managed
+# GatewayClass (data-science-gateway-class).
+#
+# Use this instead of gateway-resources.yaml when maas-default-gateway uses
+# gatewayClassName: data-science-gateway-class and its parametersRef points at
+# the operator-owned ConfigMap data-science-gateway-config. That ConfigMap only
+# carries a "service" overlay (ClusterIP + serving cert). Swapping it for
+# gateway-resources.yaml would drop the overlay and Istio would create a
+# LoadBalancer Service. This ConfigMap keeps the service overlay and adds the
+# 2Gi memory limit (RHOAIENG-68589 / RHCL 1.4.x RHOAIENG-76586).
+#
+# Apply:
+#   oc apply -f lib/manifests/rhcl/gateway-resources-rhoai-gatewayclass.yaml
+#   oc patch gateway maas-default-gateway -n openshift-ingress --type=merge \
+#     -p '{"spec":{"infrastructure":{"parametersRef":{"group":"","kind":"ConfigMap","name":"maas-gateway-options"}}}}'
+# Revert: patch parametersRef back to data-science-gateway-config.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: maas-gateway-options
+  namespace: openshift-ingress
+data:
+  service: |
+    metadata:
+      annotations:
+        service.beta.openshift.io/serving-cert-secret-name: "data-science-gateway-service-tls"
+    spec:
+      type: ClusterIP
+  deployment: |
+    spec:
+      template:
+        spec:
+          containers:
+          - name: istio-proxy
+            resources:
+              limits:
+                memory: 2Gi
+              requests:
+                memory: 512Mi

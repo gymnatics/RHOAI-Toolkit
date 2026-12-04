@@ -1,0 +1,9 @@
+# GPU Operator DRA stack (GPUCluster). Dedicated cluster only: GPUCluster and ClusterPolicy
+# cannot coexist in GPU Operator 26.7.x.
+# Templates (*.yaml.tmpl) are applied via envsubst with an explicit variable list, not through
+# kustomize. subscription-v26.7.yaml is applied separately on purpose (explicit opt-in because
+# it changes the operator channel).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- gpucluster.yaml

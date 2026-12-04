@@ -1,0 +1,56 @@
+# On-cluster binary build of the Dev Spaces workspace image.
+# Variables (explicit envsubst list): NAMESPACE UDI_IMAGE CLAUDE_CODE_VERSION CLAUDE_CODE_NPM_INTEGRITY
+#   CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY WITH_OPENCODE OPENCODE_VERSION OPENCODE_SHA256
+# `oc start-build --build-arg` is ignored for binary builds, hence buildArgs here.
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: claude-code-workspace
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: devspaces
+    app.kubernetes.io/managed-by: rhoai-toolkit
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: claude-code-workspace
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: devspaces
+    app.kubernetes.io/managed-by: rhoai-toolkit
+spec:
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Containerfile
+      buildArgs:
+      - name: UDI_IMAGE
+        value: "${UDI_IMAGE}"
+      - name: CLAUDE_CODE_VERSION
+        value: "${CLAUDE_CODE_VERSION}"
+      - name: CLAUDE_CODE_NPM_INTEGRITY
+        value: "${CLAUDE_CODE_NPM_INTEGRITY}"
+      - name: CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY
+        value: "${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY}"
+      - name: WITH_OPENCODE
+        value: "${WITH_OPENCODE}"
+      - name: OPENCODE_VERSION
+        value: "${OPENCODE_VERSION}"
+      - name: OPENCODE_SHA256
+        value: "${OPENCODE_SHA256}"
+  output:
+    to:
+      kind: ImageStreamTag
+      name: claude-code-workspace:stable
+  resources:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      memory: 6Gi

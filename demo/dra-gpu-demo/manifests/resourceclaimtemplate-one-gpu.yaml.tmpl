@@ -1,0 +1,17 @@
+# Adapted from hultzj/rhoai-3day-field-workshop (Apache-2.0); modified.
+# Render: envsubst '${NAMESPACE} ${GPU_PRODUCT}' < resourceclaimtemplate-one-gpu.yaml.tmpl | oc apply -f -
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: one-gpu
+  namespace: ${NAMESPACE}
+spec:
+  spec:
+    devices:
+      requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu.nvidia.com
+          selectors:
+          - cel:
+              expression: "device.attributes['gpu.nvidia.com'].productName == '${GPU_PRODUCT}'"

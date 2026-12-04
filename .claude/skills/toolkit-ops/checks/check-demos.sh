@@ -125,6 +125,15 @@ run_check() {
                         "") echo "FAIL|guardrail check returned no status: $(echo "$r" | tr -d '\n' | cut -c1-120)|oc logs deploy/$target -n $ns" ;;
                         *) echo "FAIL|PII prompt not blocked (status $st): $(echo "$r" | jq -r '.guardrails_data.details // ""' 2>/dev/null | cut -c1-140)|oc logs deploy/$target -n $ns; model_name must be the served id" ;;
                     esac ;;
+                nemo-auth)  # the route must reject unauthenticated callers (kube-rbac-proxy via enable-auth annotation)
+                    local code
+                    code="$(curl -sk -m 20 -o /dev/null -w '%{http_code}' -X POST "$u/v1/guardrail/checks" -H 'Content-Type: application/json' \
+                        -d '{"model":"test","messages":[{"role":"user","content":"ping"}]}')"
+                    case "$code" in
+                        401) echo "PASS|anonymous POST rejected (401)|" ;;
+                        2*) echo "FAIL|route accepts unauthenticated callers (HTTP $code)|check annotation security.opendatahub.io/enable-auth on nemoguardrails/$target; oc get nemoguardrails $target -n $ns -o yaml" ;;
+                        *) echo "WARN|anonymous POST returned HTTP $code (expected 401)|oc get route $target -n $ns; oc logs deploy/$target -n $ns" ;;
+                    esac ;;
                 lemonade-chat)  # one on-topic chat through the app -> NeMo -> LLM
                     local out err txt
                     out="$(curl -sk -m 240 -X POST "$u/api/chat" -H 'Content-Type: application/json' -d '{"message":"Give me a one-sentence lemonade tip."}')"
@@ -146,9 +155,11 @@ while IFS='|' read -r demo ns type target cond; do
     # Expand ${VAR:-default} only (no globbing: target may be "*")
     [[ "$ns" == *'$'* ]] && ns="$(eval "printf '%s' \"$ns\"")"
     [[ "$target" == *'$'* ]] && target="$(eval "printf '%s' \"$target\"")"
-    # 5th field is either a version gate or a field condition
-    gate=""; fcond=""
-    if [[ "$cond" == rhoai* ]]; then gate="$cond"; else fcond="$cond"; fi
+    # 5th field is a version gate, "optional", or a field condition
+    gate=""; fcond=""; optional=false
+    if [[ "$cond" == rhoai* ]]; then gate="$cond"
+    elif [ "$cond" = optional ]; then optional=true
+    else fcond="$cond"; fi
     if [ "$demo" != "$current" ]; then
         current="$demo"; skip_demo=false; first=true
     fi
@@ -157,12 +168,18 @@ while IFS='|' read -r demo ns type target cond; do
     res="$(run_check "$ns" "$type" "$target" "$fcond")"
     st="${res%%|*}"; rest="${res#*|}"; msg="${rest%%|*}"; hint="${rest#*|}"
     id="$type:${target}"
+    # Several probes can share a target (nemo-quickstart: PII + auth), so a probe's id carries its kind.
+    [ "$type" = probe ] && [ -n "$fcond" ] && id="$id:$fcond"
     if [ "$st" = "ABSENT" ]; then
         if $first && [ -z "$ONLY" ]; then
             record "demo:$demo" deployed SKIP "not deployed ($msg)"
             skip_demo=true; continue
         fi
-        st=FAIL; hint="Re-run demo/$demo deploy script; see reference/demo-checks.md"
+        if $optional && ! $first; then
+            st=WARN; msg="$msg (optional component)"
+        else
+            st=FAIL; hint="Re-run demo/$demo deploy script; see reference/demo-checks.md"
+        fi
     fi
     first=false; checked=$((checked+1))
     record "demo:$demo" "$id" "$st" "$msg" "$hint"

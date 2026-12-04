@@ -367,3 +367,128 @@ configure_authorino_tls() {
     print_success "Authorino configured with TLS"
 }
 
+
+################################################################################
+# Red Hat OpenShift Dev Spaces (used by demo/devspaces-claude-demo)
+################################################################################
+
+# discover_devspaces: find an existing Dev Spaces install anywhere in the cluster.
+# Sets: DEVSPACES_SUB_EXISTS (true|false), DEVSPACES_SUB_MANAGED (true|false: toolkit-created Subscription),
+#       DEVSPACES_NS, DEVSPACES_CHECLUSTER (name), DEVSPACES_CHE_MANAGED (true|false),
+#       DEVSPACES_VERSION (major.minor of the installed CSV, may be empty), DEVSPACES_HOST (https URL, may be empty),
+#       DEVSPACES_USER_NS_TEMPLATE (spec.devEnvironments.defaultNamespace.template, default <username>-devspaces)
+# Always discovers via `oc get checluster -A`: the CheCluster may live in a non-standard namespace.
+discover_devspaces() {
+    DEVSPACES_SUB_EXISTS=false; DEVSPACES_SUB_MANAGED=false
+    DEVSPACES_NS=""; DEVSPACES_CHECLUSTER=""; DEVSPACES_CHE_MANAGED=false
+    DEVSPACES_VERSION=""; DEVSPACES_HOST=""; DEVSPACES_USER_NS_TEMPLATE="<username>-devspaces"
+
+    local sub che csv
+    sub=$(oc get subscription.operators.coreos.com -A -o json 2>/dev/null \
+        | jq -c '[.items[] | select(.spec.name == "devspaces")] | .[0] // empty' 2>/dev/null || true)
+    if [ -n "$sub" ]; then
+        DEVSPACES_SUB_EXISTS=true
+        [ "$(echo "$sub" | jq -r '.metadata.labels["rhoai-toolkit.io/created-by"] // ""')" = "devspaces-claude-demo" ] \
+            && DEVSPACES_SUB_MANAGED=true
+    fi
+
+    che=$(oc get checluster.org.eclipse.che -A -o json 2>/dev/null | jq -c '.items[0] // empty' 2>/dev/null || true)
+    if [ -n "$che" ]; then
+        DEVSPACES_NS=$(echo "$che" | jq -r '.metadata.namespace')
+        DEVSPACES_CHECLUSTER=$(echo "$che" | jq -r '.metadata.name')
+        [ "$(echo "$che" | jq -r '.metadata.labels["rhoai-toolkit.io/created-by"] // ""')" = "devspaces-claude-demo" ] \
+            && DEVSPACES_CHE_MANAGED=true
+        DEVSPACES_HOST=$(echo "$che" | jq -r '.status.cheURL // ""')
+        DEVSPACES_USER_NS_TEMPLATE=$(echo "$che" | jq -r '.spec.devEnvironments.defaultNamespace.template // "<username>-devspaces"')
+    fi
+
+    csv=$(oc get csv -A -o json 2>/dev/null \
+        | jq -r '[.items[] | select(.metadata.name | startswith("devspacesoperator."))][0].spec.version // empty' 2>/dev/null || true)
+    [ -n "$csv" ] && DEVSPACES_VERSION=$(echo "$csv" | cut -d. -f1-2)
+    return 0
+}
+
+# install_devspaces_operator: install Dev Spaces (Subscription + CheCluster) unless one already exists.
+# Existing Subscription or CheCluster: reuse, patch nothing. Everything created carries
+#   app.kubernetes.io/managed-by=rhoai-toolkit, rhoai-toolkit.io/created-by=devspaces-claude-demo
+# Afterwards DEVSPACES_* are set (see discover_devspaces).
+# OLM puts every subscription in openshift-operators into shared InstallPlans. If ANY subscription there
+# uses installPlanApproval: Manual (the toolkit pins servicemeshoperator3 to Manual), the Dev Spaces plan
+# also needs approval -- and it may bundle that operator's pending upgrade. Detect it and explain instead
+# of timing out. Set DEVSPACES_APPROVE_INSTALLPLAN=true to approve it after reviewing the bundled CSVs.
+_devspaces_check_installplan_approval() {
+    local waited=0 plan="" csvs=""
+    while [ $waited -lt 120 ]; do
+        oc get csv -n openshift-operators 2>/dev/null | grep devspaces | grep -q Succeeded && return 0
+        plan=$(oc get subscription devspaces -n openshift-operators -o jsonpath='{.status.installPlanRef.name}' 2>/dev/null || true)
+        if [ -n "$plan" ] && [ "$(oc get installplan "$plan" -n openshift-operators -o jsonpath='{.spec.approved}' 2>/dev/null)" = "false" ]; then
+            csvs=$(oc get installplan "$plan" -n openshift-operators -o jsonpath='{.spec.clusterServiceVersionNames}' 2>/dev/null)
+            if [ "${DEVSPACES_APPROVE_INSTALLPLAN:-false}" = true ]; then
+                print_warning "Approving InstallPlan $plan (bundles: $csvs)"
+                oc patch installplan "$plan" -n openshift-operators --type merge -p '{"spec":{"approved":true}}' >/dev/null || return 1
+                return 0
+            fi
+            print_error "Dev Spaces InstallPlan $plan needs manual approval (a Manual subscription shares openshift-operators)."
+            print_info "It also installs/upgrades: $csvs"
+            print_info "Review that list (e.g. a Service Mesh upgrade), then either:"
+            print_info "  oc patch installplan $plan -n openshift-operators --type merge -p '{\"spec\":{\"approved\":true}}'"
+            print_info "or re-run with DEVSPACES_APPROVE_INSTALLPLAN=true. Re-run this script afterwards."
+            return 1
+        fi
+        sleep 10; waited=$((waited + 10))
+    done
+    return 0
+}
+
+install_devspaces_operator() {
+    print_header "Dev Spaces operator"
+    discover_devspaces
+
+    if [ "$DEVSPACES_SUB_EXISTS" = true ] || [ -n "$DEVSPACES_CHECLUSTER" ]; then
+        print_success "Dev Spaces already present (Subscription: $DEVSPACES_SUB_EXISTS, CheCluster: ${DEVSPACES_NS:-none}/${DEVSPACES_CHECLUSTER:-none}); reusing, patching nothing"
+    else
+        local channel
+        channel=$(get_operator_channel devspaces stable)
+        if [ -z "$channel" ]; then
+            print_error "Package manifest 'devspaces' not found in openshift-marketplace (is redhat-operators enabled?)"
+            return 1
+        fi
+        print_step "Subscribing to Dev Spaces (channel: $channel)..."
+        export DEVSPACES_CHANNEL="$channel"
+        if ! envsubst '${DEVSPACES_CHANNEL}' < "$_OPERATORS_LIB_DIR/lib/manifests/operators/devspaces-subscription.yaml.tmpl" | oc apply -f -; then
+            print_error "Failed to apply the Dev Spaces Subscription"
+            return 1
+        fi
+        _devspaces_check_installplan_approval || return 1
+        wait_for_operator_ready devspaces openshift-operators 600 || return 1
+    fi
+
+    if [ -z "$DEVSPACES_CHECLUSTER" ]; then
+        # Wait for the CheCluster CRD (operator just installed) before applying the instance
+        local elapsed=0
+        until oc get crd checlusters.org.eclipse.che &>/dev/null; do
+            if [ $elapsed -ge 300 ]; then
+                print_error "CRD checlusters.org.eclipse.che not available"
+                return 1
+            fi
+            sleep 10; elapsed=$((elapsed + 10))
+        done
+        print_step "Creating CheCluster devspaces in openshift-devspaces..."
+        oc apply -k "$_OPERATORS_LIB_DIR/lib/manifests/devspaces" || return 1
+    fi
+
+    discover_devspaces
+    local waited=0 phase=""
+    while [ $waited -lt 900 ]; do
+        phase=$(oc get checluster "$DEVSPACES_CHECLUSTER" -n "$DEVSPACES_NS" -o jsonpath='{.status.chePhase}' 2>/dev/null || true)
+        [ "$phase" = "Active" ] && break
+        echo "Waiting for CheCluster $DEVSPACES_NS/$DEVSPACES_CHECLUSTER (phase='${phase:-<none>}', ${waited}s elapsed)"
+        sleep 10; waited=$((waited + 10))
+    done
+    if [ "$phase" != "Active" ]; then
+        print_warning "CheCluster not Active after 900s: oc describe checluster -n $DEVSPACES_NS"
+        return 1
+    fi
+    discover_devspaces
+    print_success "Dev Spaces Active at ${DEVSPACES_HOST:-<url pending>} (version ${DEVSPACES_VERSION:-unknown})"
+}

@@ -1,0 +1,20 @@
+# Variables: EM_AUTH_POLICY_NAME EM_MAAS_NAMESPACE EM_MODEL_NAME EM_NAMESPACE
+# EM_AUTH_GROUPS_BLOCK EM_AUTH_USERS_BLOCK
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSAuthPolicy
+metadata:
+  name: "${EM_AUTH_POLICY_NAME}"
+  namespace: "${EM_MAAS_NAMESPACE}"
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/external-model: "${EM_MODEL_NAME}"
+spec:
+  modelRefs:
+    - name: "${EM_MODEL_NAME}"
+      namespace: "${EM_NAMESPACE}"
+  subjects:
+    groups:
+${EM_AUTH_GROUPS_BLOCK}
+    users:
+${EM_AUTH_USERS_BLOCK}

@@ -1,3 +1,4 @@
+# Rendered equivalent: deploy-external-model.sh --provider bedrock --dry-run (parity enforced by tests/test-external-model-render.sh)
 # RHOAI 3.5+ only.
 ---
 apiVersion: inference.opendatahub.io/v1alpha1

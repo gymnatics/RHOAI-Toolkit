@@ -11,6 +11,7 @@
 #   ./deploy.sh                                  # clone + setup (namespace ai-governance-demo)
 #   ./deploy.sh -n my-ns                         # custom demo namespace (DEMO_NS)
 #   ./deploy.sh --dir ~/src/ai-governance-demo   # where to clone (default: $HOME/ai-governance-demo)
+#   ./deploy.sh --brand "Contoso Finance"        # bank name shown in the demo (default "Acme Bank")
 #   ./deploy.sh --gpu-nodes 2 --with-loki        # extra flags are passed to scripts/setup.sh
 #   ./deploy.sh --verify                         # run the demo health check only
 #   ./deploy.sh --delete                         # teardown (restores cluster-wide settings)
@@ -42,7 +43,7 @@ while [[ $# -gt 0 ]]; do
         --delete) MODE=teardown; shift ;;
         --verify) MODE=verify; shift ;;
         --no-workbench) SETUP_ARGS=("${SETUP_ARGS[@]/--with-workbench}"); shift ;;
-        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) SETUP_ARGS+=("$1"); shift ;;
     esac
 done

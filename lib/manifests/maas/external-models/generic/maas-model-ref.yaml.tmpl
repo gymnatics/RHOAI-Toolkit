@@ -1,0 +1,14 @@
+# Variables: EM_MODEL_NAME EM_NAMESPACE
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata:
+  name: "${EM_MODEL_NAME}"
+  namespace: "${EM_NAMESPACE}"
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/external-model: "${EM_MODEL_NAME}"
+spec:
+  modelRef:
+    kind: ExternalModel
+    name: "${EM_MODEL_NAME}"

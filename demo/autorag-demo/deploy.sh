@@ -57,22 +57,26 @@ fi
 # OGX can't provide one (VLLM_API_TOKEN_1 is a placeholder). Detect the
 # LLMInferenceService or InferenceService for the LLM and rewrite the
 # base_url to the internal k8s service (no auth needed).
+# Internal vLLM URL of the first Ready LLMInferenceService (any namespace; non-Ready as a fallback).
+# jq instead of a nested jsonpath filter: kubectl jsonpath rejects
+# ?(@.status.conditions[?(...)]) ("unterminated filter"), which silently forced the non-Ready fallback.
+_ogx_llm_internal_url() {
+    local _svc_fqdn
+    _svc_fqdn=$(oc get llminferenceservice -A -o json 2>/dev/null | jq -r '
+        [.items[] | select(.status.workloads.service.name != null)] as $all
+        | ([$all[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] + $all)
+        | first | select(. != null) | "\(.status.workloads.service.name).\(.metadata.namespace).svc.cluster.local"' 2>/dev/null)
+    [ -n "$_svc_fqdn" ] && echo "https://${_svc_fqdn}:8000/v1"
+}
+
 _patch_ogx_config_vllm_url() {
     local ns="$1"
-    # Find the first LLMInferenceService workload service across all namespaces
-    local _llm_svc=""
-    _llm_svc=$(oc get llminferenceservice -A -o jsonpath='{range .items[?(@.status.conditions[?(@.type=="Ready")].status=="True")]}{.status.workloads.service.name}.{.metadata.namespace}.svc.cluster.local:{.status.workloads.primary.name}{"\n"}{end}' 2>/dev/null | head -1)
-    if [ -z "$_llm_svc" ]; then
-        # Fallback: try any LLMInferenceService (even non-Ready)
-        _llm_svc=$(oc get llminferenceservice -A -o jsonpath='{range .items[*]}{.status.workloads.service.name}.{.metadata.namespace}.svc.cluster.local{"\n"}{end}' 2>/dev/null | head -1)
-    fi
-    if [ -z "$_llm_svc" ]; then
+    local _internal_url
+    _internal_url=$(_ogx_llm_internal_url)
+    if [ -z "$_internal_url" ]; then
         print_warning "No LLMInferenceService found — vLLM base_url not patched"
         return
     fi
-    # Extract just the service FQDN (strip the deployment info after the colon)
-    local _svc_fqdn="${_llm_svc%%:*}"
-    local _internal_url="https://${_svc_fqdn}:8000/v1"
 
     print_info "Patching OGX config vLLM base_url → ${_internal_url}"
     local _config
@@ -354,6 +358,9 @@ if [ "$USE_OGX" = true ]; then
         [ -n "$_pg_b64" ] && PGVECTOR_PASSWORD=$(base64_decode "$_pg_b64" 2>/dev/null || true)
     fi
     export PGVECTOR_PASSWORD="${PGVECTOR_PASSWORD:-$(openssl rand -hex 16)}"
+    # The 3.5 base config (OCI label) reads VLLM_URL; with it unset the vLLM provider is disabled
+    export OGX_VLLM_URL="$(_ogx_llm_internal_url)"
+    [ -z "$OGX_VLLM_URL" ] && print_warning "No LLMInferenceService found -- OGX will start without an LLM provider"
     envsubst < "$SCRIPT_DIR/manifests/ogxserver.yaml" | oc apply -f -
 
     # Wait for pgvector
@@ -397,22 +404,28 @@ if [ "$USE_OGX" = true ]; then
         else
             # Fallback: extract from OCI image labels (RHOAIENG-96724 workaround)
             print_step "Extracting OGX base config from OCI image labels..."
-            _ogx_digest
             _ogx_digest=$(oc get deployment -n redhat-ods-applications -l app.kubernetes.io/name=ogx-k8s-operator \
                 -o jsonpath='{.items[0].spec.template.spec.containers[0].env[?(@.name=="RELATED_IMAGE_ODH_OGX_CORE_IMAGE")].value}' 2>/dev/null)
             if [ -n "$_ogx_digest" ]; then
-                _pull_secret_file
                 _pull_secret_file=$(mktemp)
                 oc get secret pull-secret -n openshift-config -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d > "$_pull_secret_file" 2>/dev/null
-                _config_yaml
                 _config_yaml=$(oc image info --filter-by-os linux/amd64 -a "$_pull_secret_file" "$_ogx_digest" -o json 2>/dev/null \
                     | jq -r '.config.config.Labels["com.ogx.config.config.yaml"]' 2>/dev/null)
                 rm -f "$_pull_secret_file"
+                # The label value is base64-encoded YAML; storing it raw makes OGX crash with
+                # "failed to parse config file: 'str' object has no attribute 'get'".
+                if [ -n "$_config_yaml" ] && [ "$_config_yaml" != "null" ] \
+                    && ! grep -qE '^(version|apis|providers):' <<< "$_config_yaml"; then
+                    _config_yaml=$(base64_decode "$_config_yaml")
+                fi
                 if [ -n "$_config_yaml" ] && [ "$_config_yaml" != "null" ]; then
                     oc create configmap llama-stack-config \
                         --from-literal=config.yaml="$_config_yaml" \
                         -n "$NAMESPACE" --dry-run=client -o yaml | oc apply -f -
                     print_success "Extracted OGX config from OCI labels"
+                    # Same post-copy patches as the copied-config path above
+                    _patch_ogx_config_vllm_url "$NAMESPACE"
+                    _patch_ogx_config_remove_offline_models "$NAMESPACE"
                 else
                     print_warning "Could not extract OGX config -- OGXServer will fail"
                 fi

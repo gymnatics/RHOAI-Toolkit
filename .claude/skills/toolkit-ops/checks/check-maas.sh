@@ -73,9 +73,12 @@ else
     [ "$prog" = "True" ] && record maas gateway PASS "maas-default-gateway Programmed (${host:-no hostname})" || record maas gateway FAIL "maas-default-gateway Programmed=$prog"
     [ -z "$host" ] && record maas gateway-hostname WARN "Gateway listeners have no hostname (RHOAIENG-89775: /v1/tenants may 500)" "docs/TROUBLESHOOTING.md; diagnose-maas Issue 4"
 fi
-kq="$(kjq '[.items[0].status.conditions[]? | select(.type=="Ready")][0].status // "missing"' kuadrant -n kuadrant-system)"
-[ "$kq" = "True" ] && record maas kuadrant PASS "Kuadrant Ready" || record maas kuadrant FAIL "Kuadrant Ready=$kq" "scripts/fix-kuadrant-istio.sh"
-atls="$(k get authorino authorino -n kuadrant-system -o jsonpath='{.spec.listener.tls.enabled}')"
+# Kuadrant/Authorino live in kuadrant-system (toolkit install) or redhat-connectivity-link-operator
+# (RHCL/field-source install), so search all namespaces.
+kq="$(kjq '[.items[0].status.conditions[]? | select(.type=="Ready")][0].status // "missing"' kuadrant -A)"
+kns="$(kjq '.items[0].metadata.namespace // "?"' kuadrant -A)"
+[ "$kq" = "True" ] && record maas kuadrant PASS "Kuadrant Ready ($kns)" || record maas kuadrant FAIL "Kuadrant Ready=$kq" "scripts/fix-kuadrant-istio.sh"
+atls="$(kjq '[.items[] | select(.metadata.name=="authorino")][0].spec.listener.tls.enabled // empty' authorino -A)"
 [ "$atls" = "true" ] && record maas authorino-tls PASS "Authorino listener TLS enabled" || record maas authorino-tls WARN "Authorino TLS enabled=${atls:-?}" "lib/functions/operators.sh configure_authorino_tls"
 
 # Models published to MaaS
@@ -92,7 +95,12 @@ else
         target="${r%%/*}/$(echo "$refs" | jq -r --arg ns "${r%%/*}" --arg n "${r#*/}" '.items[] | select(.metadata.namespace==$ns and .metadata.name==$n) | .spec.modelRef.name // .metadata.name')"
         if [[ ",$stopped," == *",$target,"* ]]; then stoppedrefs="${stoppedrefs:+$stoppedrefs,}$r"; else broken="${broken:+$broken,}$r"; fi
     done
-    if [ -n "$broken" ]; then record maas models FAIL "MaaSModelRefs not Ready: $broken" "Check the backing LLMInferenceService (check-serving.sh)"
+    brokenfix="Check the backing LLMInferenceService (check-serving.sh)"
+    for r in ${broken//,/ }; do
+        rkind="$(echo "$refs" | jq -r --arg ns "${r%%/*}" --arg n "${r#*/}" '.items[] | select(.metadata.namespace==$ns and .metadata.name==$n) | .spec.modelRef.kind // ""')"
+        if [ "$rkind" = "ExternalModel" ]; then brokenfix="Check ExternalProvider/ExternalModel status and provider secret label (ipp-managed on 3.5); for LLMInferenceService-backed refs use check-serving.sh"; break; fi
+    done
+    if [ -n "$broken" ]; then record maas models FAIL "MaaSModelRefs not Ready: $broken" "$brokenfix"
     elif [ -n "$stoppedrefs" ]; then record maas models WARN "MaaSModelRefs not Ready because the model is stopped on purpose (serving.kserve.io/stop=true): $stoppedrefs" "Start the model before using it through MaaS (user approval)"
     else record maas models PASS "$n MaaSModelRef(s) Ready"; fi
 fi

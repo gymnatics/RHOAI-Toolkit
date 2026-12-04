@@ -99,6 +99,9 @@ verify_maas_34() {
     # CRDs
     print_step "Checking MaaS CRDs..."
     local expected_crds=("maassubscriptions.maas.opendatahub.io" "maasauthpolicies.maas.opendatahub.io" "maasmodelrefs.maas.opendatahub.io" "externalmodels.maas.opendatahub.io" "tenants.maas.opendatahub.io")
+    if is_rhoai_35_or_higher 2>/dev/null; then
+        expected_crds+=("externalproviders.inference.opendatahub.io" "externalmodels.inference.opendatahub.io")
+    fi
     for crd in "${expected_crds[@]}"; do
         if oc get crd "$crd" &>/dev/null; then
             print_success "  CRD: $crd"
@@ -215,7 +218,7 @@ verify_maas_35() {
 
     # CRDs -- 3.5 adds aitenants, configs, maastenantconfigs on top of the 3.4 set
     print_step "Checking MaaS CRDs..."
-    local expected_crds=("maassubscriptions.maas.opendatahub.io" "maasauthpolicies.maas.opendatahub.io" "maasmodelrefs.maas.opendatahub.io" "maastenantconfigs.maas.opendatahub.io" "aitenants.maas.opendatahub.io" "configs.maas.opendatahub.io")
+    local expected_crds=("maassubscriptions.maas.opendatahub.io" "maasauthpolicies.maas.opendatahub.io" "maasmodelrefs.maas.opendatahub.io" "maastenantconfigs.maas.opendatahub.io" "aitenants.maas.opendatahub.io" "configs.maas.opendatahub.io" "externalproviders.inference.opendatahub.io" "externalmodels.inference.opendatahub.io")
     for crd in "${expected_crds[@]}"; do
         if oc get crd "$crd" &>/dev/null; then
             print_success "  CRD: $crd"

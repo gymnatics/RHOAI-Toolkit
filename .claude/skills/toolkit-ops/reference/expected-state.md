@@ -23,6 +23,7 @@ RN = RHOAI 3.5 release notes, DOCS = docs.redhat.com/en/documentation/red_hat_op
 | OLMv1 catalog | default (TP) on OCP 4.21+; web-console installs of NFD/GPU may redirect to ClusterExtensions | Install guide §3.1.1 note |
 | Service Mesh 2 | cannot coexist with OCP Gateway API | rhoai-knowledge `adjacent/rhoai-feature-dependency-matrix.md` |
 | User Workload Monitoring | needed by MaaS, llm-d metrics | dependency matrix (MaaS row); toolkit `lib/functions/maas-verify.sh verify_maas_35` |
+| DRA GPU nodes (`gpu-dra`) | Nodes labelled `rhoai-toolkit.io/gpu-stack=dra` must each have a `gpu.nvidia.com` ResourceSlice; excluded from `gpu-allocatable`; FAIL if ClusterPolicy and GPUCluster coexist | `demo/dra-gpu-demo`, `docs/guides/DRA-GPU-GUIDE.md` (GPU Operator 26.7 source) |
 | GPU taint `nvidia.com/gpu` | HardwareProfiles must tolerate it | Toolkit: `lib/manifests/rhoai/hardware-profile-gpu.yaml`, TOOLKIT-CONTEXT Critical Gotchas |
 
 ## Platform (`check-platform.sh`)

@@ -1,3 +1,4 @@
+# Rendered equivalent: deploy-external-model.sh --provider openai --dry-run (parity enforced by tests/test-external-model-render.sh)
 # RHOAI 3.5+ only. Maps the model + routing config onto the ExternalProvider.
 ---
 apiVersion: inference.opendatahub.io/v1alpha1

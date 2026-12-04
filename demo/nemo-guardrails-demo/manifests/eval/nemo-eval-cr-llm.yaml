@@ -1,0 +1,36 @@
+# NeMo Guardrails eval CR: builtin + selfcheck + layered + outage (needs a model).
+# One server, several configs; the config id is nemoConfigs[].name (first entry is the default).
+#
+# Usage:
+#   export NAMESPACE=my-project EVAL_NAME=nemo-eval
+#   envsubst '${NAMESPACE} ${EVAL_NAME}' < nemo-eval-cr-llm.yaml | oc apply -f -
+#
+---
+apiVersion: trustyai.opendatahub.io/v1alpha1
+kind: NemoGuardrails
+metadata:
+  name: ${EVAL_NAME}
+  namespace: ${NAMESPACE}
+  annotations:
+    security.opendatahub.io/enable-auth: "true"
+spec:
+  nemoConfigs:
+    - name: builtin
+      configMaps:
+        - ${EVAL_NAME}-builtin-config
+    - name: selfcheck
+      configMaps:
+        - ${EVAL_NAME}-selfcheck-config
+    - name: layered
+      configMaps:
+        - ${EVAL_NAME}-layered-config
+    - name: outage
+      configMaps:
+        - ${EVAL_NAME}-outage-config
+  env:
+    - name: OPENAI_API_KEY
+      valueFrom:
+        secretKeyRef:
+          name: api-token-secret
+          key: token
+          optional: true

@@ -1,0 +1,20 @@
+# One Role per model: get on exactly one InferenceService (what the KServe auth proxy checks).
+# Variables (explicit envsubst list): NAMESPACE MODEL_NAME ROLE_NAME COMPONENT
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ${ROLE_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ai-coding-demo
+    app.kubernetes.io/component: ${COMPONENT}
+    app.kubernetes.io/managed-by: rhoai-toolkit
+rules:
+- apiGroups:
+  - serving.kserve.io
+  resourceNames:
+  - ${MODEL_NAME}
+  resources:
+  - inferenceservices
+  verbs:
+  - get

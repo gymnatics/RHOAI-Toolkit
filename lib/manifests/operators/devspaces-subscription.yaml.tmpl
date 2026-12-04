@@ -1,0 +1,18 @@
+# Red Hat OpenShift Dev Spaces operator (global OperatorGroup in openshift-operators).
+# Variables (explicit envsubst list): DEVSPACES_CHANNEL
+# Created by install_devspaces_operator (lib/functions/operators.sh); the labels mark it as installed by
+# the toolkit so --uninstall-devspaces only ever removes what the toolkit created.
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: devspaces
+  namespace: openshift-operators
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/created-by: devspaces-claude-demo
+spec:
+  channel: ${DEVSPACES_CHANNEL}
+  installPlanApproval: Automatic
+  name: devspaces
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace

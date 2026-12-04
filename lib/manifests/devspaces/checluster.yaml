@@ -1,0 +1,16 @@
+# Dev Spaces instance. User namespaces are provisioned as <username>-devspaces on first login.
+apiVersion: org.eclipse.che/v2
+kind: CheCluster
+metadata:
+  name: devspaces
+  namespace: openshift-devspaces
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/created-by: devspaces-claude-demo
+spec:
+  devEnvironments:
+    defaultNamespace:
+      template: <username>-devspaces
+      autoProvision: true
+    storage:
+      pvcStrategy: per-user

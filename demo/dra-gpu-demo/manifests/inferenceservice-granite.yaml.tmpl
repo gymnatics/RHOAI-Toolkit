@@ -1,0 +1,42 @@
+# Adapted from hultzj/rhoai-3day-field-workshop (Apache-2.0); modified.
+# Render: envsubst '${NAMESPACE} ${MODEL_NAME}' < inferenceservice-granite.yaml.tmpl | oc apply -f -
+# Consuming a ResourceClaim from an InferenceService is NOT a documented RHOAI 3.5 procedure.
+# Requires ResourceClaimTemplate one-gpu and ServingRuntime vllm-cuda-runtime in the namespace.
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: ${MODEL_NAME}
+  namespace: ${NAMESPACE}
+  annotations:
+    serving.kserve.io/deploymentMode: RawDeployment
+spec:
+  predictor:
+    nodeSelector:
+      rhoai-toolkit.io/gpu-stack: dra
+    tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+    - key: rhoai-toolkit.io/gpu-stack
+      operator: Equal
+      value: dra
+      effect: NoSchedule
+    resourceClaims:
+    - name: gpu
+      resourceClaimTemplateName: one-gpu
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: vllm-cuda-runtime
+      storageUri: oci://registry.redhat.io/rhelai1/modelcar-granite-4-0-h-tiny-fp8-dynamic:1.5
+      args:
+      - --max-model-len=16384
+      resources:
+        requests:
+          cpu: "2"
+          memory: 12Gi
+        limits:
+          cpu: "6"
+          memory: 20Gi
+        claims:
+        - name: gpu

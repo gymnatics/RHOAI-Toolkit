@@ -1,3 +1,4 @@
+# Rendered equivalent: deploy-external-model.sh --provider openai --dry-run (parity enforced by tests/test-external-model-render.sh)
 # RHOAI 3.5+ only. ExternalProvider defines the upstream endpoint + auth config.
 # The credential Secret ("openai-api-key") must be created imperatively (never
 # committed here) and labeled inference.llm-d.ai/ipp-managed=true so the

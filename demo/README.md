@@ -33,11 +33,50 @@ This folder contains demo scripts and applications for RHOAI.
 | `maas-demo/` | **MaaS Demo** - Interactive CLI and web demo for Model as a Service |
 | `open-webui-demo/` | **Open WebUI Demo** - Chat interface for multiple models |
 | `ai-governance-demo/` | **AI Governance Demo** (launcher) - clones the separate rhoai-ai-governance-demo repo and runs its setup: MaaS per-app access, quotas, chargeback, budget alerts, NeMo Guardrails PII/injection, MLflow audit trail |
+| `dra-gpu-demo/` | **DRA GPU Demo** - Dynamic Resource Allocation with the NVIDIA GPUCluster stack (standalone, dedicated cluster only; not in deploy-all/menus) |
+| `devspaces-claude-demo/` | **Dev Spaces + Claude Code Demo** - Dev Spaces workspaces with Claude Code (and optional opencode) on a dedicated Qwen3-8B model (standalone, not in deploy-all) |
+| `codeserver-opencode-workbench/` | **code-server + opencode Workbench** - custom RHOAI workbench image with opencode via MaaS; optional Claude Code (standalone, not in deploy-all) |
 | `agentic-platform-demo/` | **Managed Agentic AI Platform** - Enterprise AI agent platform with Loan Processing Agent, KAgenti, MCP Gateway, OPA policies, Keycloak OIDC, Grafana dashboards, Dify, Tekton pipelines, Istio mesh |
 | `lib/` | Shared utilities (version detection) |
 | `setup-demo-model.sh` | Deploy a sample model with MaaS |
 | `test-maas-api.sh` | Test MaaS API endpoints |
 | `generate-maas-token.sh` | Generate MaaS API token |
+
+---
+
+## DRA GPU Demo
+
+Standalone demo of Dynamic Resource Allocation for NVIDIA GPUs (GPU Operator 26.7 `GPUCluster`, OpenShift 4.21+), plus an optional KServe model that claims a GPU via a ResourceClaim. It needs a dedicated cluster (GPUCluster and ClusterPolicy cannot coexist) and is not part of deploy-all or the menus. Consuming ResourceClaims from RHOAI 3.5 is not a documented procedure.
+
+```bash
+./demo/dra-gpu-demo/deploy.sh --help
+```
+
+See [dra-gpu-demo/README.md](dra-gpu-demo/README.md) and [../docs/guides/DRA-GPU-GUIDE.md](../docs/guides/DRA-GPU-GUIDE.md).
+
+---
+
+## Dev Spaces + Claude Code Demo
+
+Standalone, demo-only (not in deploy-all). Installs OpenShift Dev Spaces if missing (reuses an existing one) and deploys Qwen3-8B FP8 (`qwen3-8b-coding`) on the Red Hat vLLM runtime with route auth on, 32k context and `--enable-auto-tool-choice`. Tool and reasoning parsers are chosen by model family (Qwen3: `hermes` + `qwen3`; Qwen3.5/3.6/3.8: `qwen3_coder` + `qwen3`; Qwen3-Coder: `qwen3_coder`). It builds a workspace image on-cluster (Dev Spaces UDI plus a pinned Claude Code, verified by npm sha512 integrity, optional opencode). Each user gets a ServiceAccount with `get` on that one InferenceService and an automount Secret (`RHOAI_MODEL_URL`, `RHOAI_MODEL_ID`, `RHOAI_MODEL_CONTEXT`, `RHOAI_MODEL_TOKEN`). Claude Code calls vLLM's Anthropic `/v1/messages` endpoint directly (Red Hat vLLM 0.24 on RHOAI 3.5.4 was verified to serve it with auth). The devfile is `devspaces-claude-demo/devfile.yaml`; the factory URL is printed after deploy.
+
+Needs a GPU with compute capability >= 8.0, RHOAI 3.5 and Dev Spaces >= 3.30.
+
+```bash
+./demo/devspaces-claude-demo/deploy.sh --help
+# Flags include: --users, --install-devspaces, --deploy-model | --model-isvc/--model-namespace,
+#   --rotate-tokens, --revoke-user, --render DIR, --delete, --delete-model, --purge, --uninstall-devspaces
+```
+
+## code-server + opencode Workbench
+
+Standalone (not in deploy-all). Builds a custom RHOAI code-server workbench image with opencode talking to a model through MaaS (governed and metered) and imports it into the dashboard. `--with-claude` adds a Claude Code variant that calls the model directly. `--configure-project` sets the model env vars for opencode in a project; `--claude-token-for` creates the per-project Claude Secret. Adapted from github.com/cbtham/RHAI-Workbench with the author's permission.
+
+```bash
+./demo/codeserver-opencode-workbench/deploy.sh --help
+```
+
+**Caveats (both coding demos):** Anthropic does not support Claude Code with non-Claude models (pinned versions; demo use only). Claude Code is proprietary: it is built on-cluster from npm and never vendored. Claude Code through MaaS is not metered and not qualified until RHOAI 3.7 (RHAISTRAT-3884); gateway buffering is tracked in RHAI-138241. Shared pieces live in `demo/lib/coding-agents/`. Both demos were built and tested offline only; live tests are pending.
 
 ---
 
@@ -321,6 +360,26 @@ curl -sk -X POST "${HOST}/v1/chat/completions" \
   -H "Authorization: Bearer ${API_KEY}" -H "Content-Type: application/json" \
   -d '{"model": "publishers/<ns>/models/<name>", "messages": [{"role": "user", "content": "Hello!"}]}'
 ```
+
+### External models (RHOAI 3.5, Tech Preview)
+
+`scripts/deploy-external-model.sh` renders ExternalProvider, ExternalModel, MaaSModelRef, MaaSSubscription and MaaSAuthPolicy for any provider from flags or prompts (presets: openai, gemini, bedrock, anthropic, openrouter). Preview without touching the cluster:
+
+```bash
+./scripts/deploy-external-model.sh --provider openai --dry-run
+```
+
+DeepSeek through OpenRouter (path `/api/v1/chat/completions`, verified live on RHOAI 3.5.4; `/v1/chat/completions` returns 404):
+
+```bash
+./scripts/deploy-external-model.sh --name deepseek-v4-flash --provider-type openai \
+  --endpoint openrouter.ai --path /api/v1/chat/completions \
+  --target-model deepseek/deepseek-v4.1-flash \
+  --token-limit 100000/1h --token-limit 1000000/24h \
+  --api-key-file ~/.openrouter-key
+```
+
+Also available as `make deploy-external-model ARGS='...'`. Only `openai-chat` traffic is metered by MaaS token limits. See [../scripts/README.md](../scripts/README.md) for all flags.
 
 ## Troubleshooting
 

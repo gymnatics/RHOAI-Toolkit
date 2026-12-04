@@ -1,3 +1,4 @@
+# Rendered equivalent: deploy-external-model.sh --provider openai --dry-run (parity enforced by tests/test-external-model-render.sh)
 # RHOAI 3.4 only. Standalone ExternalModel (no separate ExternalProvider CR --
 # that was introduced in 3.5). API group is maas.opendatahub.io, not
 # inference.opendatahub.io. Apply this INSTEAD of external-provider.yaml +

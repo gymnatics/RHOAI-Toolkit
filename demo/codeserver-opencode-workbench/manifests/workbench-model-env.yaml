@@ -1,0 +1,28 @@
+# Adapted from https://github.com/cbtham/RHAI-Workbench (deploy/workbench-model-env.yaml) with the author's permission; modified (see ../NOTICE).
+# Model endpoint for one workbench (README "Configure the model endpoint", option A, the default).
+# Overrides an endpoint built into the image, if any.
+#
+# Replace the values, then in the OpenShift AI dashboard: Create workbench (or Edit workbench) >
+# Environment variables > Add variable > Variable type: Config Map > Upload, and choose this file.
+# The dashboard reads the keys under data and saves them as a ConfigMap in the project.
+#
+# This file holds no credentials. With MaaS, users enter their own API key with /connect in opencode.
+# Without MaaS (README "Direct Model Inference"), add the deployment's token as a separate variable of type
+# Secret, RHOAI_MODEL_TOKEN, never in this file.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opencode-model
+data:
+  # OpenAI-compatible base URL. Must end in /v1: the dashboard shows the address without it.
+  # MaaS: the External API endpoint from AI asset endpoints, plus /v1 (HTTP 403 without it).
+  # Direct: the model's internal inference endpoint, plus /v1 (HTTP 404 without it), for example
+  #   https://<deployment name>-predictor.<project>.svc.cluster.local:8443/v1
+  RHOAI_MODEL_URL: "https://<maas-gateway-host>/v1"
+  # Model ID. MaaS: as shown in AI asset endpoints. Direct: the deployment name.
+  # A different model ID selects a different model.
+  RHOAI_MODEL_ID: "publishers/<project>/models/<deployment name>"
+  # Context length in tokens: the model's --max-model-len, as a whole number with no commas, for example
+  # 16384, 32768 or 65536. Must not be larger than --max-model-len, or requests fail with HTTP 400.
+  # Remove this line to use the image default, 32768.
+  RHOAI_MODEL_CONTEXT: "32768"

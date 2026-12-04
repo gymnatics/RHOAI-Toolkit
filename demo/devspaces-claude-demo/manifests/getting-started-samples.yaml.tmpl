@@ -1,0 +1,27 @@
+# Dev Spaces "Create Workspace" sample tile.
+# Variables (explicit envsubst list): DEVSPACES_NS DEVFILE_URL
+# [unverified] label values and ConfigMap data format (JSON array in a data key). Skip with --no-samples-tile.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-coding-demo-samples
+  namespace: ${DEVSPACES_NS}
+  labels:
+    app.kubernetes.io/part-of: che.eclipse.org
+    app.kubernetes.io/component: getting-started-samples
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/created-by: devspaces-claude-demo
+data:
+  claude-code.json: |
+    [
+      {
+        "displayName": "Claude Code on OpenShift AI (demo)",
+        "description": "UDI workspace with Claude Code using a vLLM model served from OpenShift AI. Demo only; not supported by Anthropic.",
+        "tags": ["Claude Code", "OpenShift AI", "AI coding"],
+        "url": "${DEVFILE_URL}",
+        "icon": {
+          "base64data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMiIgaGVpZ2h0PSIzMiI+PGNpcmNsZSBjeD0iMTYiIGN5PSIxNiIgcj0iMTQiIGZpbGw9IiNlZTAwMDAiLz48L3N2Zz4=",
+          "mediatype": "image/svg+xml"
+        }
+      }
+    ]

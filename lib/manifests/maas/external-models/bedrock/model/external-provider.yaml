@@ -1,3 +1,4 @@
+# Rendered equivalent: deploy-external-model.sh --provider bedrock --dry-run (parity enforced by tests/test-external-model-render.sh)
 # RHOAI 3.5+ only. Uses the OpenAI-compatible Mantle endpoint, NOT
 # bedrock-runtime.<region>.amazonaws.com (the BBR translator only supports
 # /v1/chat/completions, which is only available on Mantle). Replace us-east-2

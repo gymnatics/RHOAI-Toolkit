@@ -1,0 +1,19 @@
+# RHOAI 3.5+ only. Variables: EM_PROVIDER_NAME EM_NAMESPACE EM_PROVIDER_TYPE
+# EM_ENDPOINT EM_AUTH_TYPE EM_SECRET_NAME
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalProvider
+metadata:
+  name: "${EM_PROVIDER_NAME}"
+  namespace: "${EM_NAMESPACE}"
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    # No external-model label: a provider is shared by every model on it.
+    rhoai-toolkit.io/external-provider: "${EM_PROVIDER_NAME}"
+spec:
+  provider: "${EM_PROVIDER_TYPE}"
+  endpoint: "${EM_ENDPOINT}"
+  auth:
+    type: "${EM_AUTH_TYPE}"
+    secretRef:
+      name: "${EM_SECRET_NAME}"

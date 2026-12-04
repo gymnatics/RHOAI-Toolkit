@@ -1,0 +1,96 @@
+# Dev Spaces workspace image: Universal Developer Image + Claude Code (+ optional opencode).
+# Built ON-CLUSTER by demo/devspaces-claude-demo/deploy.sh (binary BuildConfig). Claude Code is proprietary:
+# it is downloaded from the npm registry at build time and never vendored in the repository or pushed
+# to an external registry. Anthropic does not support Claude Code with non-Claude models: demo only.
+#
+# Portions adapted from https://github.com/cbtham/RHAI-Workbench with the author's permission; modified.
+# See ../../lib/coding-agents/NOTICE.
+#
+# Build context (assembled by deploy.sh): this Containerfile, bin/claude-wrapper.sh, config/*.
+#
+# Claude Code npm package shape (pinned in demo/lib/coding-agents/versions.conf, checked 2026-12-03):
+# the main package is a launcher; the native binary ships in the per-platform package
+# @anthropic-ai/claude-code-linux-x64. Both tarballs are verified against pinned sha512 integrity values
+# and the native binary is extracted directly (no npm postinstall script runs, no Node runtime needed
+# to run it).
+
+# UDI_IMAGE has no default on purpose: deploy.sh passes
+#   registry.redhat.io/devspaces/udi-rhel9:<installed Dev Spaces major.minor>
+ARG UDI_IMAGE
+
+# ----------------------------------------------------------------------------------------------
+# Stage 1 - download and verify, on the UDI itself (has node/npm/curl/tar/openssl).
+# ----------------------------------------------------------------------------------------------
+FROM ${UDI_IMAGE} AS staging
+ARG CLAUDE_CODE_VERSION
+ARG CLAUDE_CODE_NPM_INTEGRITY
+ARG CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY
+ARG WITH_OPENCODE=false
+ARG OPENCODE_VERSION=""
+ARG OPENCODE_SHA256=""
+USER 0
+WORKDIR /staging
+COPY bin/claude-wrapper.sh config/claude-managed-settings.json config/claude-managed-CLAUDE.md ./
+COPY config/opencode.json config/opencode.jsonc ./opencode-config/
+RUN set -eu \
+ && test -n "${CLAUDE_CODE_VERSION}" && test -n "${CLAUDE_CODE_NPM_INTEGRITY}" && test -n "${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY}" \
+ && mkdir -p npm && cd npm \
+ && { npm pack --silent "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@anthropic-ai/claude-code-linux-x64@${CLAUDE_CODE_VERSION}" || { echo "npm pack failed (registry.npmjs.org reachable?)" >&2; exit 1; }; } \
+ && main="anthropic-ai-claude-code-${CLAUDE_CODE_VERSION}.tgz" \
+ && plat="anthropic-ai-claude-code-linux-x64-${CLAUDE_CODE_VERSION}.tgz" \
+ && got_main="sha512-$(openssl dgst -sha512 -binary "$main" | base64 -w0)" \
+ && got_plat="sha512-$(openssl dgst -sha512 -binary "$plat" | base64 -w0)" \
+ && [ "$got_main" = "${CLAUDE_CODE_NPM_INTEGRITY}" ] || { echo "main package integrity mismatch: $got_main" >&2; exit 1; } \
+ && [ "$got_plat" = "${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY}" ] || { echo "linux-x64 package integrity mismatch: $got_plat" >&2; exit 1; } \
+ && mkdir -p /staging/opt/claude-code/bin /staging/libexec \
+ && tar -xzf "$plat" --no-same-owner -C /staging/npm package/claude \
+ && install -m 0755 /staging/npm/package/claude /staging/opt/claude-code/bin/claude \
+ && ln -s /opt/claude-code/bin/claude /staging/libexec/claude \
+ && cd /staging && rm -rf /staging/npm \
+ && mkdir -p optional/bin \
+ && if [ "${WITH_OPENCODE}" = "true" ]; then \
+      test -n "${OPENCODE_VERSION}" && test -n "${OPENCODE_SHA256}" \
+      && curl -fL -sS -o /staging/opencode.tar.gz "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
+      && echo "${OPENCODE_SHA256}  /staging/opencode.tar.gz" | sha256sum -c - \
+      && tar -xzf /staging/opencode.tar.gz --no-same-owner -C /staging/optional/bin opencode \
+      && chmod 0755 /staging/optional/bin/opencode && rm -f /staging/opencode.tar.gz; \
+    fi \
+ && mkdir -p etc/claude-code etc/opencode \
+ && python3 -I -c 'import json, sys; json.load(open(sys.argv[1]))' claude-managed-settings.json \
+ && install -m 0644 claude-managed-settings.json etc/claude-code/managed-settings.json \
+ && install -m 0644 claude-managed-CLAUDE.md etc/claude-code/CLAUDE.md \
+ && install -m 0644 opencode-config/opencode.json opencode-config/opencode.jsonc etc/opencode/ \
+ && install -m 0755 claude-wrapper.sh claude-wrapper \
+ && HOME=/staging/home DISABLE_AUTOUPDATER=1 /staging/opt/claude-code/bin/claude --version
+
+# ----------------------------------------------------------------------------------------------
+# Stage 2 - UDI + COPY layers + environment.
+# ----------------------------------------------------------------------------------------------
+FROM ${UDI_IMAGE}
+ARG CLAUDE_CODE_VERSION
+ARG WITH_OPENCODE=false
+
+LABEL name="devspaces-claude-code-workspace" \
+      summary="Dev Spaces UDI with Claude Code (demo, not supported by Anthropic)" \
+      claude-code.version="${CLAUDE_CODE_VERSION}" \
+      opencode.included="${WITH_OPENCODE}"
+
+COPY --from=staging --chown=0:0 /staging/opt/claude-code /opt/claude-code
+COPY --from=staging --chown=0:0 /staging/libexec /usr/local/libexec/claude-code
+COPY --from=staging --chown=0:0 /staging/claude-wrapper /usr/local/bin/claude
+COPY --from=staging --chown=0:0 /staging/optional/ /usr/local/
+COPY --from=staging --chown=0:0 /staging/etc/claude-code /etc/claude-code
+COPY --from=staging --chown=0:0 /staging/etc/opencode /etc/opencode
+
+# No auto-update, no telemetry; opencode: no self-update, no model catalogue download, no free hosted models.
+# TLS verification is never disabled. NODE_EXTRA_CA_CERTS is supplied per user by the
+# automount Secret when the cluster ingress CA is not publicly trusted.
+ENV DISABLE_AUTOUPDATER=1 \
+    DISABLE_TELEMETRY=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    OPENCODE_DISABLE_AUTOUPDATE=true \
+    OPENCODE_DISABLE_MODELS_FETCH=true \
+    OPENCODE_DISABLE_FREE_MODELS=true
+
+# [verify live] udi-rhel9 runs as UID 10001 (GID 0); confirm with: podman inspect <udi> --format '{{.Config.User}}'
+USER 10001

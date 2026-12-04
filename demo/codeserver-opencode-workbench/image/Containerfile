@@ -1,0 +1,83 @@
+# Workbench image: Red Hat OpenShift AI code-server + opencode (CLI and VS Code extension).
+# Adapted from https://github.com/cbtham/RHAI-Workbench (Containerfile) with the author's permission; modified
+# (see ../NOTICE). Changes: no hard-coded base digest (deploy.sh resolves it from the code-server-notebook
+# ImageStream), artifacts are downloaded in the staging stage and verified with sha256sum -c (fail closed)
+# instead of being vendored with COPY artifacts/.
+#   - opencode CLI            -> /usr/local/bin/opencode
+#   - sst-dev.opencode (VSIX) -> code-server built-in extensions (every user, cannot be uninstalled)
+#   - admin-managed config    -> /etc/opencode/opencode.json (policies cannot be overridden) and opencode.jsonc
+#
+# Build context (assembled by deploy.sh): this Containerfile and config/opencode.json, config/opencode.jsonc.
+# BASE_IMAGE has no default on purpose: it is the registry.redhat.io/...@sha256 reference behind the RHOAI tag
+#   oc get is code-server-notebook -n redhat-ods-applications -o jsonpath='{.spec.tags[?(@.name=="<tag>")].from.name}'
+# Rebuild after every RHOAI z-stream (the tag moves to a new digest) and rebase after every minor release.
+ARG BASE_IMAGE
+
+# -----------------------------------------------------------------------------------------------
+# Stage 1 - download, verify, unpack. Same Red Hat base: no additional image source.
+# -----------------------------------------------------------------------------------------------
+FROM ${BASE_IMAGE} AS staging
+ARG OPENCODE_VERSION
+ARG OPENCODE_SHA256
+ARG OPENCODE_EXT_VERSION
+ARG OPENCODE_EXT_SHA256
+USER 0
+WORKDIR /staging
+COPY config/opencode.json config/opencode.jsonc ./etc/opencode/
+RUN set -euo pipefail \
+ && test -n "${OPENCODE_VERSION}" && test -n "${OPENCODE_SHA256}" && test -n "${OPENCODE_EXT_VERSION}" && test -n "${OPENCODE_EXT_SHA256}" \
+ && mkdir -p dl \
+ && curl -fL -sS -o dl/opencode-linux-x64.tar.gz "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
+ && curl -fL -sS -o "dl/sst-dev.opencode-${OPENCODE_EXT_VERSION}.vsix" "https://open-vsx.org/api/sst-dev/opencode/${OPENCODE_EXT_VERSION}/file/sst-dev.opencode-${OPENCODE_EXT_VERSION}.vsix" \
+ && echo "${OPENCODE_SHA256}  dl/opencode-linux-x64.tar.gz" | sha256sum -c - \
+ && echo "${OPENCODE_EXT_SHA256}  dl/sst-dev.opencode-${OPENCODE_EXT_VERSION}.vsix" | sha256sum -c - \
+ && tar -xzf dl/opencode-linux-x64.tar.gz --no-same-owner opencode \
+ && chmod 0755 opencode \
+ && HOME=/staging/home ./opencode --version \
+ && mkdir -p cs/ext cs/data \
+ && HOME=/staging/cs code-server \
+      --extensions-dir /staging/cs/ext \
+      --user-data-dir /staging/cs/data \
+      --install-extension "dl/sst-dev.opencode-${OPENCODE_EXT_VERSION}.vsix" \
+ && test -f "cs/ext/sst-dev.opencode-${OPENCODE_EXT_VERSION}/package.json" \
+ && chmod -R u=rwX,go=rX cs/ext etc \
+ && rm -rf dl \
+ && test -d /usr/lib/code-server/lib/vscode/extensions
+
+# -----------------------------------------------------------------------------------------------
+# Stage 2 - Red Hat base + three COPY layers + environment. No RUN, so nothing else in the base changes.
+# -----------------------------------------------------------------------------------------------
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+ARG OPENCODE_VERSION
+ARG OPENCODE_EXT_VERSION
+ARG BUILD_COMMIT=""
+# Extension marketplace users see in code-server. {} = none (the extensions baked into the image are the only
+# ones); "" = code-server default (open-vsx.org); JSON = an internal Open VSX mirror.
+ARG EXTENSIONS_GALLERY={}
+
+LABEL name="codeserver-opencode-workbench" \
+      summary="OpenShift AI code-server workbench with opencode (demo)" \
+      description="Red Hat OpenShift AI code-server workbench with opencode ${OPENCODE_VERSION}, the sst-dev.opencode ${OPENCODE_EXT_VERSION} extension and an admin-managed opencode configuration." \
+      io.k8s.display-name="Code Server + opencode | CPU | Python 3.12" \
+      org.opencontainers.image.base.name="${BASE_IMAGE}" \
+      org.opencontainers.image.revision="${BUILD_COMMIT}" \
+      opencode.version="${OPENCODE_VERSION}" \
+      opencode.extension.version="${OPENCODE_EXT_VERSION}"
+
+# Root-owned, not group-writable: the workbench runs with a random UID in group 0 and can read/execute only.
+COPY --from=staging --chown=0:0 /staging/opencode /usr/local/bin/opencode
+COPY --from=staging --chown=0:0 /staging/cs/ext/sst-dev.opencode-${OPENCODE_EXT_VERSION} /usr/lib/code-server/lib/vscode/extensions/sst-dev.opencode-${OPENCODE_EXT_VERSION}
+COPY --from=staging --chown=0:0 /staging/etc/opencode /etc/opencode
+
+# NODE_EXTRA_CA_CERTS: opencode is a Bun binary and ignores SSL_CERT_FILE; RHOAI mounts the cluster trusted CA
+# bundle at this path in every workbench (lib/manifests/workbench/notebook-template.yaml).
+# OPENCODE_DISABLE_*: no self-update, no model catalogue download, no free hosted models.
+# The model endpoint comes from workbench environment variables RHOAI_MODEL_URL / _ID / _CONTEXT / _TOKEN.
+ENV NODE_EXTRA_CA_CERTS=/etc/pki/tls/custom-certs/ca-bundle.crt \
+    OPENCODE_DISABLE_AUTOUPDATE=true \
+    OPENCODE_DISABLE_MODELS_FETCH=true \
+    OPENCODE_DISABLE_FREE_MODELS=true \
+    EXTENSIONS_GALLERY=${EXTENSIONS_GALLERY}
+
+USER 1001

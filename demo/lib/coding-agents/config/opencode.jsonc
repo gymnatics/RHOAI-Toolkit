@@ -1,0 +1,20 @@
+// Becomes /etc/opencode/opencode.jsonc. opencode reads it after /etc/opencode/opencode.json and merges it in.
+// Sets the model's context length from the environment variable RHOAI_MODEL_CONTEXT (README "Context length").
+//
+// The placeholder has no quotes on purpose: opencode replaces it with the variable's value before it parses
+// the file. If the variable is unset or not a whole number, this file fails to parse and opencode skips it.
+// opencode.json, with its policies and the default context of 32768, still applies. That is why this setting
+// is in its own file: a bad value in opencode.json would make opencode skip the policies as well.
+{
+  "providers": {
+    "rhoai": {
+      "models": {
+        "{env:RHOAI_MODEL_ID}": {
+          "limit": {
+            "context": {env:RHOAI_MODEL_CONTEXT}
+          }
+        }
+      }
+    }
+  }
+}

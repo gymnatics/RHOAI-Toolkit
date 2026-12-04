@@ -20,7 +20,9 @@ for a in "$@"; do case "$a" in http://*|https://*) url="$a" ;; esac; done
 case "$url" in
   *open-webui.ok.test/api/v1/auths/signin) echo '{"token":"t"}'; exit 0 ;;
   *open-webui.ok.test/api/models) echo '{"data":[{"id":"qwen3-8b"},{"id":"arena-model"}]}'; exit 0 ;;
-  *nemo.ok.test/v1/guardrail/checks) echo '{"status":"blocked"}'; exit 0 ;;
+  *nemo*.ok.test/v1/guardrail/checks)  # auth proxy: 401 without an Authorization header
+    if ! printf '%s\n' "$@" | grep -q '^Authorization'; then echo -n 401; exit 0; fi
+    echo '{"status":"blocked"}'; exit 0 ;;
   *lemonade.ok.test/api/chat) printf 'data: {"type": "error", "message": "Backend error (401)"}\n\n'; exit 0 ;;
 esac
 case "$url" in
@@ -54,6 +56,7 @@ expect "$WORK/infra.tsv" infra ocp-version PASS
 expect "$WORK/infra.tsv" infra capacity PASS
 expect "$WORK/infra.tsv" infra gpu-allocatable PASS
 expect "$WORK/infra.tsv" infra gpu-taint PASS
+expect "$WORK/infra.tsv" infra gpu-dra PASS
 expect "$WORK/infra.tsv" infra default-storageclass PASS
 expect "$WORK/infra.tsv" infra ocp-mcp-lco INFO
 expect "$WORK/infra.tsv" infra user-workload-monitoring PASS
@@ -86,6 +89,8 @@ run maas check-maas.sh --no-diagnose
 expect "$WORK/maas.tsv" maas enabled PASS
 expect "$WORK/maas.tsv" maas AIGatewayReady PASS
 expect "$WORK/maas.tsv" maas maas-api PASS
+expect "$WORK/maas.tsv" maas kuadrant PASS
+expect "$WORK/maas.tsv" maas authorino-tls PASS
 expect "$WORK/maas.tsv" maas db-config PASS
 expect "$WORK/maas.tsv" maas tenant PASS
 expect "$WORK/maas.tsv" maas gateway PASS
@@ -108,6 +113,20 @@ PY
 MOCK_OC_FIXTURE="$WORK/fixture-stopped.json" run maas-stopped check-maas.sh --no-diagnose
 expect "$WORK/maas-stopped.tsv" maas models WARN
 
+# Variant: a not-Ready MaaSModelRef backed by an ExternalModel -> FAIL with the ExternalProvider/secret-label hint
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-external.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+for r in f["resources"]:
+    if r["metadata"].get("name") == "simulator" and r["kind"] == "MaaSModelRef":
+        r["status"]["conditions"] = [{"type": "Ready", "status": "False", "reason": "ExternalProviderNotReady"}]
+        r.setdefault("spec", {})["modelRef"] = {"kind": "ExternalModel", "name": "simulator"}
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-external.json" run maas-external check-maas.sh --no-diagnose
+expect "$WORK/maas-external.tsv" maas models FAIL
+grep -q 'provider secret label (ipp-managed' "$WORK/maas-external.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: ExternalModel hint missing"; }
+
 run serving check-serving.sh --probe
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator" PASS
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator-probe" PASS
@@ -116,9 +135,11 @@ expect "$WORK/serving.tsv" serving "isvc:maas-models/bge-m3" INFO
 run demos check-demos.sh
 expect "$WORK/demos.tsv" demo:open-webui-demo deploy:open-webui PASS
 expect "$WORK/demos.tsv" demo:open-webui-demo route:open-webui PASS
-expect "$WORK/demos.tsv" demo:open-webui-demo probe:open-webui PASS
-expect "$WORK/demos.tsv" demo:nemo-guardrails-demo probe:nemo-quickstart PASS
-expect "$WORK/demos.tsv" demo:lemonade-stand-demo probe:lemonade-stand FAIL
+expect "$WORK/demos.tsv" demo:open-webui-demo probe:open-webui:openwebui PASS
+expect "$WORK/demos.tsv" demo:nemo-guardrails-demo probe:nemo-quickstart:nemo PASS
+expect "$WORK/demos.tsv" demo:nemo-guardrails-demo probe:nemo-quickstart:nemo-auth PASS
+expect "$WORK/demos.tsv" demo:nemo-guardrails-eval probe:nemo-eval:nemo-auth PASS
+expect "$WORK/demos.tsv" demo:lemonade-stand-demo probe:lemonade-stand:lemonade-chat FAIL
 grep -q 'chat error: Backend error (401)' "$WORK/demos.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: lemonade 401 not reported"; }
 expect "$WORK/demos.tsv" demo:n8n-demo deployed SKIP
 grep -q 'pipelines-definition .status.conditions\[?(@.type=="Ready")\].status=False (want True)' "$WORK/demos.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: DSPA jsonpath condition not parsed"; }
@@ -126,6 +147,22 @@ expect "$WORK/demos.tsv" demo:maas-ratelimit-demo notebook:rate-limit-testing PA
 
 run demos-explicit check-demos.sh --demo n8n-demo
 expect "$WORK/demos-explicit.tsv" demo:n8n-demo deploy:n8n FAIL
+
+# "optional" rows: lightspeed deployed without the custom MCP server (no 0-test namespace) -> WARN, not FAIL
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-lightspeed.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+f["resources"] += [
+    {"kind": "Namespace", "metadata": {"name": "lightspeed-demo", "labels": {}}},
+    {"kind": "OLSConfig", "metadata": {"name": "cluster"}, "status": {"overallStatus": "Ready"}},
+    {"kind": "Deployment", "metadata": {"name": "customer-portal", "namespace": "lightspeed-demo"},
+     "spec": {"replicas": 1}, "status": {"readyReplicas": 1}},
+]
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-lightspeed.json" run demos-optional check-demos.sh --demo lightspeed-demo
+expect "$WORK/demos-optional.tsv" demo:lightspeed-demo field:olsconfig/cluster PASS
+expect "$WORK/demos-optional.tsv" demo:lightspeed-demo deploy:oc-mcp-server WARN
 
 run notebooks check-notebooks.sh --demo maas-ratelimit-demo
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo wb:rate-limit-testing PASS

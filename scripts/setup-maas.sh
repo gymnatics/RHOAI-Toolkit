@@ -243,8 +243,15 @@ detect_maas_state() {
 phase1_rhcl() {
     print_header "Phase 1: RHCL Operator + Kuadrant + Istio + Authorino TLS"
 
-    if [ "$HAS_RHCL" = true ] && [ "$HAS_KUADRANT" = true ]; then
-        print_success "RHCL + Kuadrant already installed and Ready -- skipping"
+    # Skip only if Authorino TLS is also done: a run that died mid-phase leaves
+    # RHCL + Kuadrant Ready but TLS unconfigured (API-key auth then fails).
+    # Install steps below are individually guarded, so falling through only
+    # re-applies the idempotent TLS configuration.
+    local authorino_tls
+    authorino_tls=$(oc get authorino authorino -n kuadrant-system \
+        -o jsonpath='{.spec.listener.tls.enabled}' 2>/dev/null || true)
+    if [ "$HAS_RHCL" = true ] && [ "$HAS_KUADRANT" = true ] && [ "$authorino_tls" = "true" ]; then
+        print_success "RHCL + Kuadrant + Authorino TLS already configured -- skipping"
         return 0
     fi
 
@@ -608,15 +615,23 @@ phase2_gateway() {
     # hardening, matches the BU MaaS guide). Without this label, HTTPRoutes in
     # these namespaces -- including maas-api's own route -- are rejected with
     # "namespace is not allowed by the parent".
+    label_gateway_namespaces
+
+    print_success "Phase 2 complete: Gateway + namespace labels"
+}
+
+# Label the MaaS namespaces for Selector-based gateway access. Called from
+# phase 2 and again after phase 4: the installers run phases 1-2 before RHOAI
+# exists, so redhat-ods-applications / models-as-a-service are only created
+# (and labelable) once the DSC reconciles.
+label_gateway_namespaces() {
     print_step "Labeling namespaces for gateway access (required for Selector-based routing)..."
-    local infra_ns
+    local infra_ns ns
     infra_ns=$(get_maas_infra_namespace 2>/dev/null || echo "redhat-ods-applications")
     for ns in redhat-ods-applications "$infra_ns" models-as-a-service; do
         oc get namespace "$ns" &>/dev/null && \
             oc label namespace "$ns" maas.opendatahub.io/gateway-access=true --overwrite 2>/dev/null || true
     done
-
-    print_success "Phase 2 complete: Gateway + namespace labels"
 }
 
 # Phase 3: PostgreSQL platform (version-aware namespace)
@@ -723,6 +738,9 @@ phase4_dsc() {
             --type=merge -p '{"spec":{"dashboardConfig":{"modelAsService":true,"genAiStudio":true,"maasAuthPolicies":true}}}' 2>/dev/null || \
             print_warning "Could not patch dashboard config"
     fi
+    # Namespaces created by the DSC did not exist when phase 2 ran pre-RHOAI.
+    label_gateway_namespaces
+
     print_success "Phase 4 complete: MaaS enabled + dashboard flags set"
 }
 
