@@ -1,0 +1,50 @@
+# Authorino TLS transport for the MaaS gateway's kuadrant-auth-service cluster.
+# odh-model-controller only creates this EnvoyFilter once the first
+# LLMInferenceService exists; until then every authenticated MaaS request
+# returns HTTP 500 (Kuadrant's filter talks plaintext to Authorino's TLS gRPC
+# port 50051). Safe to coexist with the controller's copy.
+# See docs/TROUBLESHOOTING.md "MaaS Gateway Returns HTTP 500 Before First Model".
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: maas-default-gateway-authn-ssl
+  namespace: openshift-ingress
+  labels:
+    app.kubernetes.io/component: maas-gateway-auth-tls-fix
+    app.kubernetes.io/managed-by: rhoai-toolkit
+spec:
+  configPatches:
+  - applyTo: CLUSTER
+    match:
+      cluster:
+        service: authorino-authorino-authorization.kuadrant-system.svc.cluster.local
+    patch:
+      operation: ADD
+      value:
+        connect_timeout: 1s
+        http2_protocol_options: {}
+        lb_policy: ROUND_ROBIN
+        load_assignment:
+          cluster_name: kuadrant-auth-service
+          endpoints:
+          - lb_endpoints:
+            - endpoint:
+                address:
+                  socket_address:
+                    address: authorino-authorino-authorization.kuadrant-system.svc.cluster.local
+                    port_value: 50051
+        name: kuadrant-auth-service
+        transport_socket:
+          name: envoy.transport_sockets.tls
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+            common_tls_context:
+              validation_context:
+                trusted_ca:
+                  filename: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+        type: STRICT_DNS
+  priority: -1
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: maas-default-gateway
