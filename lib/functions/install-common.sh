@@ -912,6 +912,18 @@ deploy_grafana_monitoring() {
     fi
 }
 
+# Append "<user>:<bcrypt hash>" to an htpasswd file when the htpasswd binary is
+# not installed. The password reaches python through the environment (HTPW),
+# never inside the code string, so quotes/backslashes/$(...) in it are inert.
+_htpasswd_add() {
+    local file="$1" user="$2" pass="$3"
+    local hash
+    hash=$(HTPW="$pass" python3 -c "import os, bcrypt; print(bcrypt.hashpw(os.environ['HTPW'].encode(), bcrypt.gensalt()).decode())" 2>/dev/null) || \
+    hash=$(HTPW="$pass" python3 -c "import os, passlib.hash; print(passlib.hash.bcrypt.hash(os.environ['HTPW']))" 2>/dev/null) || \
+    hash=$(openssl passwd -apr1 "${pass}" 2>/dev/null)
+    echo "${user}:${hash}" >> "$file"
+}
+
 setup_demo_users() {
     local num_users="${1:-5}"
     local admin_group="${2:-rhods-admins}"
@@ -920,21 +932,10 @@ setup_demo_users() {
 
     print_step "Setting up ${num_users} demo users with groups '${admin_group}' and '${user_group}'..."
 
-    # Ensure htpasswd is available
-    if ! command -v htpasswd &>/dev/null; then
-        if command -v python3 &>/dev/null; then
-            _htpasswd_add() {
-                local file="$1" user="$2" pass="$3"
-                local hash
-                hash=$(python3 -c "import bcrypt; print(bcrypt.hashpw('${pass}'.encode(), bcrypt.gensalt()).decode())" 2>/dev/null) || \
-                hash=$(python3 -c "import passlib.hash; print(passlib.hash.bcrypt.hash('${pass}'))" 2>/dev/null) || \
-                hash=$(openssl passwd -apr1 "${pass}" 2>/dev/null)
-                echo "${user}:${hash}" >> "$file"
-            }
-        else
-            print_error "htpasswd or python3 required for user creation"
-            return 1
-        fi
+    # Ensure htpasswd (or python3, used by _htpasswd_add) is available
+    if ! command -v htpasswd &>/dev/null && ! command -v python3 &>/dev/null; then
+        print_error "htpasswd or python3 required for user creation"
+        return 1
     fi
 
     local tmpdir

@@ -244,6 +244,30 @@ if [ "$RC" != "0" ]; then ok; else bad "setup-letsencrypt-tls.sh letsencrypt exi
 case "$OUT" in *"TOOLKIT_PLATFORM=ocp-aws"*) ok ;; *) bad "letsencrypt error mentions override" ;; esac
 if [ ! -s "$FAKE_AWS_LOG" ]; then ok; else RC=0; OUT="$(cat "$FAKE_AWS_LOG")"; bad "letsencrypt on rosa-hcp: aws not called"; fi
 
+echo "== _htpasswd_add password injection =="
+# Stub bcrypt (not installed everywhere): hashpw returns "$2b$12$" + hex(password) so the test can
+# prove the password reached python byte-for-byte. The code under test only changes how it is passed in.
+mkdir -p "$WORK/pymods"
+cat > "$WORK/pymods/bcrypt.py" <<'EOP'
+def gensalt():
+    return b"salt"
+def hashpw(pw, salt):
+    return b"$2b$12$" + pw.hex().encode()
+EOP
+PW="it's \"q\" \$(touch $WORK/pwned) back\\slash"
+export PYTHONPATH="$WORK/pymods"
+rm -f "$WORK/htp" "$WORK/pwned"
+IH="export ROOT_DIR=\"$REPO\"; QUIET=1; source lib/utils/colors.sh; source lib/utils/common.sh; source lib/functions/install-common.sh;"
+run_bash "$IH _htpasswd_add \"$WORK/htp\" tester \"\$(printf '%s' \"it's \\\"q\\\" \\\$(touch $WORK/pwned) back\\\\slash\")\""
+if [ "$RC" = "0" ] && [ ! -e "$WORK/pwned" ]; then ok; else bad "no code execution from password"; fi
+line=$(cat "$WORK/htp" 2>/dev/null || true)
+case "$line" in 'tester:$2b$'*) ok ;; *) OUT="$line"; bad "htpasswd line format user:\$2b..." ;; esac
+want=$(python3 -I -c 'import sys; print(sys.argv[1].encode().hex())' "it's \"q\" \$(touch $WORK/pwned) back\\slash")
+case "$line" in *"$want") ok ;; *) OUT="$line / want $want"; bad "password reached python intact" ;; esac
+unset PYTHONPATH
+
+#@@CASES@@
+
 echo "== rosa/aws safety =="
 if grep -qE '^(create|edit|delete|grant|revoke|login|logout|init) ' "$FAKE_ROSA_LOG" || grep -vE '^(whoami|list|describe|version)( |$)|^-rw|^ls' "$FAKE_ROSA_LOG" | grep -q .; then
     RC=0; OUT="$(cat "$FAKE_ROSA_LOG")"; bad "rosa log contains only whoami|list|describe|version"
