@@ -39,6 +39,7 @@ help:
 	@echo -e "$(YELLOW)GPU Management:$(NC)"
 	@echo "  make gpu-machineset        Create GPU MachineSet (interactive)"
 	@echo "  make gpu-machineset-spot   Create GPU MachineSet with spot instances"
+	@echo "  make gpu-machinepool       Create GPU machine pool on ROSA (CLUSTER=<name> INSTANCE_TYPE=<type>)"
 	@echo ""
 	@echo -e "$(YELLOW)Model Management:$(NC)"
 	@echo "  make download-model        Download model from HuggingFace"
@@ -155,6 +156,10 @@ gpu-machineset:
 .PHONY: gpu-machineset-spot
 gpu-machineset-spot:
 	@$(BASE)/scripts/create-gpu-machineset.sh --spot $(if $(INSTANCE_TYPE),--instance-type $(INSTANCE_TYPE),)
+
+.PHONY: gpu-machinepool
+gpu-machinepool:
+	@$(BASE)/scripts/create-gpu-machinepool.sh $(if $(CLUSTER),--cluster $(CLUSTER),) $(if $(INSTANCE_TYPE),--instance-type $(INSTANCE_TYPE),)
 
 # =============================================================================
 # Model Management

@@ -57,6 +57,7 @@ source "$ROOT_DIR/lib/functions/metallb.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/usage-logging.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/rhcl-install.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/install-common.sh" 2>/dev/null || true
+[ -f "$ROOT_DIR/lib/functions/rosa.sh" ] && source "$ROOT_DIR/lib/functions/rosa.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/pipeline-server.sh" 2>/dev/null || true
 
 # Default options

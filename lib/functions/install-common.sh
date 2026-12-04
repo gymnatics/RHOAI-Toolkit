@@ -129,12 +129,14 @@ apply_platform_defaults() {
         print_info "  Scale worker capacity with machine pools (ROSA docs: Cluster administration, Managing compute nodes using machine pools):"
         print_info "    rosa list machinepools -c $rosa_cluster"
         print_info "    rosa edit machinepool -c $rosa_cluster <pool> --replicas N"
+        print_info "  GPU pools: scripts/create-gpu-machinepool.sh --cluster $rosa_cluster --instance-type <type> --replicas N --apply"
 
         SKIP_ADMIN_USER=true
         print_info "Admin user creation skipped: identity providers are managed through OCM on ROSA, not by editing oauth/cluster."
         print_info "  Create a cluster-admin or an IdP with:"
         print_info "    rosa create admin -c $rosa_cluster"
         print_info "    rosa create idp -c $rosa_cluster --type htpasswd ..."
+        print_info "  Or create demo users as an htpasswd IdP: scripts/setup-users.sh --rosa-cluster $rosa_cluster"
         if [ "${CREATE_ADMIN_USER:-}" = "yes" ]; then
             print_warning "CREATE_ADMIN_USER=yes is ignored on ROSA / hosted control plane clusters."
         fi
@@ -938,13 +940,30 @@ setup_demo_users() {
         return 1
     fi
 
+    # ROSA: identity providers live in OCM, not in oauth/cluster. The users go in as one
+    # htpasswd IdP via `rosa create idp --from-file` (lib/functions/rosa.sh).
+    local rosa_mode=false rosa_idp="${ROSA_IDP_NAME:-rhoai-users}"
+    if type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+        rosa_mode=true
+        if ! type rosa_ensure_htpasswd_idp >/dev/null 2>&1; then
+            print_error "ROSA cluster detected but lib/functions/rosa.sh is not loaded"
+            return 1
+        fi
+        if ! require_rosa_cli >/dev/null; then
+            print_info "Create the users yourself: rosa create idp -c <cluster> --type htpasswd --name ${rosa_idp} --mapping-method claim --from-file <htpasswd file>"
+            return 1
+        fi
+        rosa_resolve_cluster "${ROSA_CLUSTER_NAME:-}" || return 1
+    fi
+
     local tmpdir
     tmpdir=$(mktemp -d)
     local htpasswd_file="${tmpdir}/htpasswd"
     touch "$htpasswd_file"
+    chmod 600 "$htpasswd_file"
 
     # Collect existing htpasswd data if it exists
-    if oc get secret htpasswd-secret -n openshift-config &>/dev/null 2>&1; then
+    if [ "$rosa_mode" != true ] && oc get secret htpasswd-secret -n openshift-config &>/dev/null 2>&1; then
         oc get secret htpasswd-secret -n openshift-config -o jsonpath='{.data.htpasswd}' 2>/dev/null \
             | base64 -d > "$htpasswd_file" 2>/dev/null || true
     fi
@@ -957,7 +976,9 @@ setup_demo_users() {
         if grep -q "^${username}:" "$htpasswd_file" 2>/dev/null; then
             print_info "User '${username}' already exists in htpasswd — skipping"
         else
-            if command -v htpasswd &>/dev/null; then
+            if [ "$rosa_mode" = true ]; then
+                rosa_write_htpasswd_file "$htpasswd_file" "$username" "$password" || { rm -rf "$tmpdir"; return 1; }
+            elif command -v htpasswd &>/dev/null; then
                 htpasswd -bB "$htpasswd_file" "$username" "$password" 2>/dev/null
             else
                 _htpasswd_add "$htpasswd_file" "$username" "$password"
@@ -972,46 +993,50 @@ setup_demo_users() {
         fi
     done
 
-    # Create/update htpasswd secret
-    oc create secret generic htpasswd-secret \
-        --from-file=htpasswd="$htpasswd_file" \
-        -n openshift-config --dry-run=client -o yaml | oc apply -f -
+    if [ "$rosa_mode" = true ]; then
+        rosa_ensure_htpasswd_idp "$rosa_idp" "$htpasswd_file" || { rm -rf "$tmpdir"; return 1; }
+    else
+        # Create/update htpasswd secret
+        oc create secret generic htpasswd-secret \
+            --from-file=htpasswd="$htpasswd_file" \
+            -n openshift-config --dry-run=client -o yaml | oc apply -f -
 
-    # Ensure htpasswd identity provider is configured
-    local has_htpasswd
-    has_htpasswd=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[?(@.name=="htpasswd")].name}' 2>/dev/null || true)
-    if [ -z "$has_htpasswd" ]; then
-        print_step "Adding htpasswd identity provider to OAuth..."
-        oc patch oauth cluster --type=json -p '[{
-            "op": "add",
-            "path": "/spec/identityProviders/-",
-            "value": {
-                "name": "htpasswd",
-                "type": "HTPasswd",
-                "mappingMethod": "claim",
-                "htpasswd": {
-                    "fileData": {
-                        "name": "htpasswd-secret"
+        # Ensure htpasswd identity provider is configured
+        local has_htpasswd
+        has_htpasswd=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[?(@.name=="htpasswd")].name}' 2>/dev/null || true)
+        if [ -z "$has_htpasswd" ]; then
+            print_step "Adding htpasswd identity provider to OAuth..."
+            oc patch oauth cluster --type=json -p '[{
+                "op": "add",
+                "path": "/spec/identityProviders/-",
+                "value": {
+                    "name": "htpasswd",
+                    "type": "HTPasswd",
+                    "mappingMethod": "claim",
+                    "htpasswd": {
+                        "fileData": {
+                            "name": "htpasswd-secret"
+                        }
                     }
                 }
-            }
-        }]' 2>/dev/null || {
-            oc patch oauth cluster --type=merge -p '{
-                "spec": {
-                    "identityProviders": [{
-                        "name": "htpasswd",
-                        "type": "HTPasswd",
-                        "mappingMethod": "claim",
-                        "htpasswd": {
-                            "fileData": {
-                                "name": "htpasswd-secret"
+            }]' 2>/dev/null || {
+                oc patch oauth cluster --type=merge -p '{
+                    "spec": {
+                        "identityProviders": [{
+                            "name": "htpasswd",
+                            "type": "HTPasswd",
+                            "mappingMethod": "claim",
+                            "htpasswd": {
+                                "fileData": {
+                                    "name": "htpasswd-secret"
+                                }
                             }
-                        }
-                    }]
-                }
-            }' 2>/dev/null
-        }
-        print_info "OAuth will restart — users may take 1-2 minutes to become available"
+                        }]
+                    }
+                }' 2>/dev/null
+            }
+            print_info "OAuth will restart — users may take 1-2 minutes to become available"
+        fi
     fi
 
     # Create groups

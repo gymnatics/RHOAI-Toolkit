@@ -20,71 +20,108 @@
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/lib/utils/colors.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/utils/common.sh" 2>/dev/null || true
+[ -f "$ROOT_DIR/lib/utils/platform-detect.sh" ] && ! type is_rosa_cluster >/dev/null 2>&1 && source "$ROOT_DIR/lib/utils/platform-detect.sh" 2>/dev/null || true
+[ -f "$ROOT_DIR/lib/functions/rosa.sh" ] && ! type rosa_ensure_htpasswd_idp >/dev/null 2>&1 && source "$ROOT_DIR/lib/functions/rosa.sh" 2>/dev/null || true
+
+# ROSA: identity providers live in OCM, not in oauth/cluster. All users go into ONE htpasswd
+# IdP with a single `rosa create idp --from-file` (no per-user rosa calls).
+# ROSA docs: Authentication and authorization, Ch.4 Identity providers overview.
+_workshop_users_rosa() {
+    local user_count="$1" idp="${ROSA_WORKSHOP_IDP_NAME:-workshop-users}"
+    if ! type rosa_ensure_htpasswd_idp >/dev/null 2>&1; then
+        print_error "ROSA cluster detected but lib/functions/rosa.sh is not loaded"
+        return 1
+    fi
+    if ! require_rosa_cli >/dev/null; then
+        print_info "Create the users yourself: rosa create idp -c <cluster> --type htpasswd --name ${idp} --mapping-method claim --from-file <htpasswd file>"
+        return 1
+    fi
+    rosa_resolve_cluster "${ROSA_CLUSTER_NAME:-}" || return 1
+
+    print_step "Creating htpasswd file with $user_count users (bcrypt)..."
+    local tmpdir i
+    tmpdir=$(mktemp -d)
+    local htpasswd_file="${tmpdir}/htpasswd"
+    for i in $(seq 1 "$user_count"); do
+        rosa_write_htpasswd_file "$htpasswd_file" "user$i" "openshift" || { rm -rf "$tmpdir"; return 1; }
+        if [ $((i % 10)) -eq 0 ] && [ "$i" -lt "$user_count" ]; then
+            echo "  Created $i users..."
+        fi
+    done
+    print_success "HTPasswd file ready ($user_count workshop users)"
+    rosa_ensure_htpasswd_idp "$idp" "$htpasswd_file" || { rm -rf "$tmpdir"; return 1; }
+    rm -rf "$tmpdir"
+    return 0
+}
 
 setup_workshop_users() {
     local user_count="${1:-150}"
     
     print_header "Setting Up Workshop Users ($user_count users)"
+
+    if type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+        _workshop_users_rosa "$user_count" || return 1
+    else
+        print_step "Creating htpasswd file with $user_count users..."
+        local htpasswd_file="/tmp/workshop-users.htpasswd"
+        rm -f "$htpasswd_file"
     
-    print_step "Creating htpasswd file with $user_count users..."
-    local htpasswd_file="/tmp/workshop-users.htpasswd"
-    rm -f "$htpasswd_file"
+        # Preserve existing htpasswd entries from all identity providers
+        local existing_secrets
+        existing_secrets=$(oc get oauth cluster -o jsonpath='{range .spec.identityProviders[?(@.type=="HTPasswd")]}{.htpasswd.fileData.name}{"\n"}{end}' 2>/dev/null)
+        if [ -n "$existing_secrets" ]; then
+            print_info "Preserving existing htpasswd entries..."
+            for secret_name in $existing_secrets; do
+                local secret_data
+                secret_data=$(oc get secret "$secret_name" -n openshift-config -o jsonpath='{.data.htpasswd}' 2>/dev/null)
+                if [ -n "$secret_data" ]; then
+                    echo "$secret_data" | base64 -d >> "$htpasswd_file" 2>/dev/null
+                    local preserved=$(wc -l < "$htpasswd_file" | tr -d ' ')
+                    print_info "  Preserved $preserved entries from $secret_name"
+                fi
+            done
+        fi
     
-    # Preserve existing htpasswd entries from all identity providers
-    local existing_secrets
-    existing_secrets=$(oc get oauth cluster -o jsonpath='{range .spec.identityProviders[?(@.type=="HTPasswd")]}{.htpasswd.fileData.name}{"\n"}{end}' 2>/dev/null)
-    if [ -n "$existing_secrets" ]; then
-        print_info "Preserving existing htpasswd entries..."
-        for secret_name in $existing_secrets; do
-            local secret_data
-            secret_data=$(oc get secret "$secret_name" -n openshift-config -o jsonpath='{.data.htpasswd}' 2>/dev/null)
-            if [ -n "$secret_data" ]; then
-                echo "$secret_data" | base64 -d >> "$htpasswd_file" 2>/dev/null
-                local preserved=$(wc -l < "$htpasswd_file" | tr -d ' ')
-                print_info "  Preserved $preserved entries from $secret_name"
+        # Add/update workshop users (htpasswd -b updates existing or appends new)
+        for i in $(seq 1 $user_count); do
+            if [ ! -s "$htpasswd_file" ] && [ $i -eq 1 ]; then
+                htpasswd -c -B -b "$htpasswd_file" "user$i" "openshift" 2>/dev/null
+            else
+                htpasswd -B -b "$htpasswd_file" "user$i" "openshift" 2>/dev/null
+            fi
+            if [ $((i % 10)) -eq 0 ] && [ $i -lt $user_count ]; then
+                echo "  Created $i users..."
             fi
         done
-    fi
+        local total_entries=$(wc -l < "$htpasswd_file" | tr -d ' ')
+        print_success "HTPasswd file ready ($user_count workshop users, $total_entries total entries)"
     
-    # Add/update workshop users (htpasswd -b updates existing or appends new)
-    for i in $(seq 1 $user_count); do
-        if [ ! -s "$htpasswd_file" ] && [ $i -eq 1 ]; then
-            htpasswd -c -B -b "$htpasswd_file" "user$i" "openshift" 2>/dev/null
+        print_step "Creating htpasswd secret..."
+        oc create secret generic workshop-htpasswd-secret \
+            --from-file=htpasswd="$htpasswd_file" \
+            -n openshift-config --dry-run=client -o yaml | oc_apply_retry
+        print_success "HTPasswd secret created"
+    
+        print_step "Configuring OAuth (preserving existing providers)..."
+        # Patch to add the workshop provider if not already present, instead of replacing
+        local has_workshop
+        has_workshop=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[?(@.name=="workshop-users")].name}' 2>/dev/null)
+        if [ "$has_workshop" = "workshop-users" ]; then
+            # Already exists — update the secret reference in case it changed
+            local idx
+            idx=$(oc get oauth cluster -o json 2>/dev/null \
+                | python3 -c "import sys,json; providers=json.load(sys.stdin)['spec'].get('identityProviders',[]); print(next(i for i,p in enumerate(providers) if p['name']=='workshop-users'))" 2>/dev/null)
+            if [ -n "$idx" ]; then
+                oc patch oauth cluster --type json -p "[{\"op\":\"replace\",\"path\":\"/spec/identityProviders/$idx/htpasswd/fileData/name\",\"value\":\"workshop-htpasswd-secret\"}]" 2>/dev/null
+            fi
+            print_info "Workshop provider already exists, updated secret reference"
         else
-            htpasswd -B -b "$htpasswd_file" "user$i" "openshift" 2>/dev/null
+            # Add workshop provider alongside existing ones
+            oc patch oauth cluster --type json -p '[{"op":"add","path":"/spec/identityProviders/-","value":{"name":"workshop-users","mappingMethod":"claim","type":"HTPasswd","htpasswd":{"fileData":{"name":"workshop-htpasswd-secret"}}}}]' 2>/dev/null
+            print_success "Added workshop-users identity provider"
         fi
-        if [ $((i % 10)) -eq 0 ] && [ $i -lt $user_count ]; then
-            echo "  Created $i users..."
-        fi
-    done
-    local total_entries=$(wc -l < "$htpasswd_file" | tr -d ' ')
-    print_success "HTPasswd file ready ($user_count workshop users, $total_entries total entries)"
-    
-    print_step "Creating htpasswd secret..."
-    oc create secret generic workshop-htpasswd-secret \
-        --from-file=htpasswd="$htpasswd_file" \
-        -n openshift-config --dry-run=client -o yaml | oc_apply_retry
-    print_success "HTPasswd secret created"
-    
-    print_step "Configuring OAuth (preserving existing providers)..."
-    # Patch to add the workshop provider if not already present, instead of replacing
-    local has_workshop
-    has_workshop=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[?(@.name=="workshop-users")].name}' 2>/dev/null)
-    if [ "$has_workshop" = "workshop-users" ]; then
-        # Already exists — update the secret reference in case it changed
-        local idx
-        idx=$(oc get oauth cluster -o json 2>/dev/null \
-            | python3 -c "import sys,json; providers=json.load(sys.stdin)['spec'].get('identityProviders',[]); print(next(i for i,p in enumerate(providers) if p['name']=='workshop-users'))" 2>/dev/null)
-        if [ -n "$idx" ]; then
-            oc patch oauth cluster --type json -p "[{\"op\":\"replace\",\"path\":\"/spec/identityProviders/$idx/htpasswd/fileData/name\",\"value\":\"workshop-htpasswd-secret\"}]" 2>/dev/null
-        fi
-        print_info "Workshop provider already exists, updated secret reference"
-    else
-        # Add workshop provider alongside existing ones
-        oc patch oauth cluster --type json -p '[{"op":"add","path":"/spec/identityProviders/-","value":{"name":"workshop-users","mappingMethod":"claim","type":"HTPasswd","htpasswd":{"fileData":{"name":"workshop-htpasswd-secret"}}}}]' 2>/dev/null
-        print_success "Added workshop-users identity provider"
+        print_success "OAuth configured"
     fi
-    print_success "OAuth configured"
     
     # Group requires dynamic user list -- precomputed into a variable before
     # envsubst, since envsubst can't execute the embedded command substitution.
@@ -711,7 +748,14 @@ run_complete_workshop_setup() {
 create_gpu_machineset_for_workshop() {
     local gpu_instance="${1:-g6e.xlarge}"
     local gpu_count="${2:-64}"
-    
+
+    if type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+        print_info "ROSA: machine sets cannot be modified; create a GPU machine pool instead (not touching MachineSets):"
+        print_info "  ./scripts/create-gpu-machinepool.sh --instance-type $gpu_instance --replicas $gpu_count --apply"
+        print_info "  (equivalent to: rosa create machinepool -c <cluster> --name gpu-<type> --instance-type $gpu_instance --replicas $gpu_count --taints nvidia.com/gpu=:NoSchedule)"
+        return 0
+    fi
+
     local infra_id region az ami_id
     infra_id=$(oc get infrastructure cluster -o jsonpath='{.status.infrastructureName}')
     region=$(oc get infrastructure cluster -o jsonpath='{.status.platformStatus.aws.region}')
@@ -739,7 +783,14 @@ create_gpu_machineset_for_workshop() {
 
 scale_worker_nodes() {
     local worker_count="${1:-12}"
-    
+
+    if type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+        print_info "ROSA: scale workers through machine pool replicas (not touching MachineSets):"
+        print_info "  rosa list machinepools -c <cluster>"
+        print_info "  rosa edit machinepool -c <cluster> <pool> --replicas $worker_count"
+        return 0
+    fi
+
     local worker_ms
     worker_ms=$(oc get machineset -n openshift-machine-api -o name | grep -v gpu | head -1)
     

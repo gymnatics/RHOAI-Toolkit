@@ -15,6 +15,8 @@
 
 _USER_MGMT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$_USER_MGMT_DIR/lib/utils/colors.sh" 2>/dev/null || true
+[ -f "$_USER_MGMT_DIR/lib/utils/platform-detect.sh" ] && ! type is_rosa_cluster >/dev/null 2>&1 && source "$_USER_MGMT_DIR/lib/utils/platform-detect.sh" 2>/dev/null || true
+[ -f "$_USER_MGMT_DIR/lib/functions/rosa.sh" ] && ! type rosa_ensure_htpasswd_idp >/dev/null 2>&1 && source "$_USER_MGMT_DIR/lib/functions/rosa.sh" 2>/dev/null || true
 
 ################################################################################
 # Curated common ClusterRoles with descriptions
@@ -83,14 +85,31 @@ create_users() {
     local user_count=${#usernames[@]}
     print_header "Creating $user_count Users (IdP: $idp_name)"
 
+    # ROSA: identity providers live in OCM, not in oauth/cluster. Users go in as one htpasswd
+    # IdP via `rosa create idp --from-file` (lib/functions/rosa.sh).
+    local rosa_mode=false
+    if type is_rosa_cluster >/dev/null 2>&1 && is_rosa_cluster; then
+        rosa_mode=true
+        if ! type rosa_ensure_htpasswd_idp >/dev/null 2>&1; then
+            print_error "ROSA cluster detected but lib/functions/rosa.sh is not loaded"
+            return 1
+        fi
+        if ! require_rosa_cli >/dev/null; then
+            print_info "Create the users yourself: rosa create idp -c <cluster> --type htpasswd --name ${idp_name} --mapping-method claim --from-file <htpasswd file>"
+            return 1
+        fi
+        rosa_resolve_cluster "${ROSA_CLUSTER_NAME:-}" || return 1
+    fi
+
     # Build htpasswd file, preserving existing entries
     print_step "Building htpasswd file..."
     local tmpdir
     tmpdir=$(mktemp -d)
     local htpasswd_file="${tmpdir}/htpasswd"
     touch "$htpasswd_file"
+    chmod 600 "$htpasswd_file"
 
-    if oc get secret "$secret_name" -n openshift-config &>/dev/null 2>&1; then
+    if [ "$rosa_mode" != true ] && oc get secret "$secret_name" -n openshift-config &>/dev/null 2>&1; then
         oc get secret "$secret_name" -n openshift-config \
             -o jsonpath='{.data.htpasswd}' 2>/dev/null \
             | base64 -d > "$htpasswd_file" 2>/dev/null || true
@@ -103,7 +122,9 @@ create_users() {
         if grep -q "^${username}:" "$htpasswd_file" 2>/dev/null; then
             print_info "$username already exists — skipping"
         else
-            if command -v htpasswd &>/dev/null; then
+            if [ "$rosa_mode" = true ]; then
+                rosa_write_htpasswd_file "$htpasswd_file" "$username" "$password" || { rm -rf "$tmpdir"; return 1; }
+            elif command -v htpasswd &>/dev/null; then
                 htpasswd -bB "$htpasswd_file" "$username" "$password" 2>/dev/null
             else
                 local hash
@@ -115,50 +136,54 @@ create_users() {
     done
     print_success "Created $created new users ($user_count total)"
 
-    # Update or create the htpasswd secret
-    print_step "Updating htpasswd secret ($secret_name)..."
-    oc create secret generic "$secret_name" \
-        --from-file=htpasswd="$htpasswd_file" \
-        -n openshift-config --dry-run=client -o yaml | oc apply -f -
-    print_success "htpasswd secret updated"
+    if [ "$rosa_mode" = true ]; then
+        rosa_ensure_htpasswd_idp "$idp_name" "$htpasswd_file" || { rm -rf "$tmpdir"; return 1; }
+    else
+        # Update or create the htpasswd secret
+        print_step "Updating htpasswd secret ($secret_name)..."
+        oc create secret generic "$secret_name" \
+            --from-file=htpasswd="$htpasswd_file" \
+            -n openshift-config --dry-run=client -o yaml | oc apply -f -
+        print_success "htpasswd secret updated"
 
-    # Ensure the OAuth IdP exists
-    print_step "Ensuring OAuth identity provider '$idp_name'..."
-    local has_idp
-    has_idp=$(oc get oauth cluster -o jsonpath="{.spec.identityProviders[?(@.name==\"${idp_name}\")].name}" 2>/dev/null || true)
-    if [ -z "$has_idp" ]; then
-        oc patch oauth cluster --type=json -p "[{
-            \"op\": \"add\",
-            \"path\": \"/spec/identityProviders/-\",
-            \"value\": {
-                \"name\": \"${idp_name}\",
-                \"type\": \"HTPasswd\",
-                \"mappingMethod\": \"claim\",
-                \"htpasswd\": {
-                    \"fileData\": {
-                        \"name\": \"${secret_name}\"
+        # Ensure the OAuth IdP exists
+        print_step "Ensuring OAuth identity provider '$idp_name'..."
+        local has_idp
+        has_idp=$(oc get oauth cluster -o jsonpath="{.spec.identityProviders[?(@.name==\"${idp_name}\")].name}" 2>/dev/null || true)
+        if [ -z "$has_idp" ]; then
+            oc patch oauth cluster --type=json -p "[{
+                \"op\": \"add\",
+                \"path\": \"/spec/identityProviders/-\",
+                \"value\": {
+                    \"name\": \"${idp_name}\",
+                    \"type\": \"HTPasswd\",
+                    \"mappingMethod\": \"claim\",
+                    \"htpasswd\": {
+                        \"fileData\": {
+                            \"name\": \"${secret_name}\"
+                        }
                     }
                 }
-            }
-        }]" 2>/dev/null || {
-            oc patch oauth cluster --type=merge -p "{
-                \"spec\": {
-                    \"identityProviders\": [{
-                        \"name\": \"${idp_name}\",
-                        \"type\": \"HTPasswd\",
-                        \"mappingMethod\": \"claim\",
-                        \"htpasswd\": {
-                            \"fileData\": {
-                                \"name\": \"${secret_name}\"
+            }]" 2>/dev/null || {
+                oc patch oauth cluster --type=merge -p "{
+                    \"spec\": {
+                        \"identityProviders\": [{
+                            \"name\": \"${idp_name}\",
+                            \"type\": \"HTPasswd\",
+                            \"mappingMethod\": \"claim\",
+                            \"htpasswd\": {
+                                \"fileData\": {
+                                    \"name\": \"${secret_name}\"
+                                }
                             }
-                        }
-                    }]
-                }
-            }" 2>/dev/null
-        }
-        print_success "Added '$idp_name' identity provider (OAuth pods will restart)"
-    else
-        print_info "Identity provider '$idp_name' already configured"
+                        }]
+                    }
+                }" 2>/dev/null
+            }
+            print_success "Added '$idp_name' identity provider (OAuth pods will restart)"
+        else
+            print_info "Identity provider '$idp_name' already configured"
+        fi
     fi
 
     # Optionally add users to a group

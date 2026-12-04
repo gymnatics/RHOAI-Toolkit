@@ -9,6 +9,15 @@
 #   ./setup-users.sh --num-users 10           # 10 users
 #   ./setup-users.sh --num-users 3 --admin-group my-admins --user-group my-users
 #   ./setup-users.sh --create-subscription    # also create MaaS subscription
+#   ./setup-users.sh --rosa-cluster my-cluster [--idp-name rhoai-users]   # ROSA
+#
+# ROSA: identity providers are managed through OCM, not by editing oauth/cluster, so
+# instead of the htpasswd secret + OAuth patch the users go in with
+# `rosa create idp --type htpasswd --from-file`. rosa cannot add users to an existing
+# htpasswd IdP (use another --idp-name or the OCM console). Per the ROSA docs
+# (Authentication and authorization, Ch.4) htpasswd is meant for a single static
+# administration user; use OIDC/LDAP/GitHub beyond demos. Groups and MaaS
+# subscriptions are created with `oc` on every platform.
 ################################################################################
 
 set -e
@@ -39,6 +48,8 @@ PASSWORD="openshift"
 CREATE_SUBSCRIPTION=false
 MODEL_NAMESPACE=""
 MODEL_NAME=""
+ROSA_CLUSTER_ARG=""
+IDP_NAME="rhoai-users"
 
 usage() {
     echo "Usage: $0 [OPTIONS]"
@@ -54,6 +65,8 @@ usage() {
     echo "  --create-subscription    Create a MaaS subscription for each group"
     echo "  --model-name <name>      MaaS model name for subscription (required with --create-subscription)"
     echo "  --model-namespace <ns>   MaaS model namespace (required with --create-subscription)"
+    echo "  --rosa-cluster <name>    ROSA: create the users as a htpasswd IdP via rosa (auto when ROSA is detected)"
+    echo "  --idp-name <name>        ROSA: identity provider name (default: rhoai-users)"
     echo "  -h, --help               Show this help"
     echo ""
     echo "Examples:"
@@ -71,6 +84,8 @@ while [[ $# -gt 0 ]]; do
         --create-subscription) CREATE_SUBSCRIPTION=true; shift ;;
         --model-name)    MODEL_NAME="$2";        shift 2 ;;
         --model-namespace) MODEL_NAMESPACE="$2"; shift 2 ;;
+        --rosa-cluster)  ROSA_CLUSTER_ARG="$2";  shift 2 ;;
+        --idp-name)      IDP_NAME="$2";          shift 2 ;;
         -h|--help)       usage; exit 0 ;;
         *)               print_error "Unknown option: $1"; usage; exit 1 ;;
     esac
@@ -89,6 +104,21 @@ fi
 if ! oc whoami &>/dev/null; then
     print_error "Not logged in to OpenShift. Run 'oc login' first."
     exit 1
+fi
+
+# Platform: ROSA uses a rosa-managed htpasswd IdP instead of the OAuth resource
+ROSA_MODE=false
+if [ -f "$ROOT_DIR/lib/utils/platform-detect.sh" ]; then
+    source "$ROOT_DIR/lib/utils/platform-detect.sh"
+    detect_platform >/dev/null || true
+    is_rosa_cluster && ROSA_MODE=true
+fi
+[ -n "$ROSA_CLUSTER_ARG" ] && ROSA_MODE=true
+if [ "$ROSA_MODE" = true ]; then
+    source "$ROOT_DIR/lib/utils/rosa-cli.sh"
+    source "$ROOT_DIR/lib/functions/rosa.sh"
+    require_rosa_cli >/dev/null || exit 1
+    rosa_resolve_cluster "$ROSA_CLUSTER_ARG" || exit 1
 fi
 
 echo ""
@@ -112,10 +142,12 @@ echo ""
 print_step "Creating ${NUM_USERS} htpasswd users..."
 
 tmpdir=$(mktemp -d)
+trap 'rm -rf "${tmpdir:-}"' EXIT
 htpasswd_file="${tmpdir}/htpasswd"
 touch "$htpasswd_file"
+chmod 600 "$htpasswd_file"
 
-if oc get secret htpasswd-secret -n openshift-config &>/dev/null 2>&1; then
+if [ "$ROSA_MODE" != true ] && oc get secret htpasswd-secret -n openshift-config &>/dev/null 2>&1; then
     oc get secret htpasswd-secret -n openshift-config -o jsonpath='{.data.htpasswd}' 2>/dev/null \
         | base64 -d > "$htpasswd_file" 2>/dev/null || true
     print_info "Loaded existing htpasswd data"
@@ -127,7 +159,9 @@ for i in $(seq 1 "$NUM_USERS"); do
     if grep -q "^${username}:" "$htpasswd_file" 2>/dev/null; then
         print_info "${username} already exists — skipping"
     else
-        if command -v htpasswd &>/dev/null; then
+        if [ "$ROSA_MODE" = true ]; then
+            rosa_write_htpasswd_file "$htpasswd_file" "$username" "$PASSWORD" || exit 1
+        elif command -v htpasswd &>/dev/null; then
             htpasswd -bB "$htpasswd_file" "$username" "$PASSWORD" 2>/dev/null
         else
             hash=$(openssl passwd -apr1 "$PASSWORD" 2>/dev/null)
@@ -138,50 +172,54 @@ for i in $(seq 1 "$NUM_USERS"); do
 done
 print_success "Created ${created} new users (${NUM_USERS} total)"
 
-oc create secret generic htpasswd-secret \
-    --from-file=htpasswd="$htpasswd_file" \
-    -n openshift-config --dry-run=client -o yaml | oc apply -f -
-print_success "htpasswd secret updated"
+if [ "$ROSA_MODE" = true ]; then
+    rosa_ensure_htpasswd_idp "$IDP_NAME" "$htpasswd_file"
+else
+    oc create secret generic htpasswd-secret \
+        --from-file=htpasswd="$htpasswd_file" \
+        -n openshift-config --dry-run=client -o yaml | oc apply -f -
+    print_success "htpasswd secret updated"
 
-################################################################################
-# Ensure htpasswd identity provider
-################################################################################
+    ################################################################################
+    # Ensure htpasswd identity provider
+    ################################################################################
 
-has_htpasswd=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[?(@.name=="htpasswd")].name}' 2>/dev/null || true)
-if [ -z "$has_htpasswd" ]; then
-    print_step "Adding htpasswd identity provider to OAuth..."
-    oc patch oauth cluster --type=json -p '[{
-        "op": "add",
-        "path": "/spec/identityProviders/-",
-        "value": {
-            "name": "htpasswd",
-            "type": "HTPasswd",
-            "mappingMethod": "claim",
-            "htpasswd": {
-                "fileData": {
-                    "name": "htpasswd-secret"
+    has_htpasswd=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[?(@.name=="htpasswd")].name}' 2>/dev/null || true)
+    if [ -z "$has_htpasswd" ]; then
+        print_step "Adding htpasswd identity provider to OAuth..."
+        oc patch oauth cluster --type=json -p '[{
+            "op": "add",
+            "path": "/spec/identityProviders/-",
+            "value": {
+                "name": "htpasswd",
+                "type": "HTPasswd",
+                "mappingMethod": "claim",
+                "htpasswd": {
+                    "fileData": {
+                        "name": "htpasswd-secret"
+                    }
                 }
             }
-        }
-    }]' 2>/dev/null || {
-        oc patch oauth cluster --type=merge -p '{
-            "spec": {
-                "identityProviders": [{
-                    "name": "htpasswd",
-                    "type": "HTPasswd",
-                    "mappingMethod": "claim",
-                    "htpasswd": {
-                        "fileData": {
-                            "name": "htpasswd-secret"
+        }]' 2>/dev/null || {
+            oc patch oauth cluster --type=merge -p '{
+                "spec": {
+                    "identityProviders": [{
+                        "name": "htpasswd",
+                        "type": "HTPasswd",
+                        "mappingMethod": "claim",
+                        "htpasswd": {
+                            "fileData": {
+                                "name": "htpasswd-secret"
+                            }
                         }
-                    }
-                }]
-            }
-        }' 2>/dev/null
-    }
-    print_success "htpasswd identity provider added (OAuth pods will restart)"
-else
-    print_info "htpasswd identity provider already configured"
+                    }]
+                }
+            }' 2>/dev/null
+        }
+        print_success "htpasswd identity provider added (OAuth pods will restart)"
+    else
+        print_info "htpasswd identity provider already configured"
+    fi
 fi
 
 ################################################################################
