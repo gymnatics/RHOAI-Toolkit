@@ -1209,6 +1209,29 @@ Full write-up: [`docs/bugs/autorag-ogx-3.5-cascade.md`](bugs/autorag-ogx-3.5-cas
 
 **Fix:** Unconditional `export NAMESPACE` at top of deploy path (`d31ca81`). Re-run `deploy.sh` with the intended `-n` / default namespace. Cascade Issue 6.
 
+### DSC Not Ready: ogx degraded
+
+**Symptom:** After a cluster stop/start, `oc get dsc` shows phase `Not Ready` with Ready condition message `Some modules are degraded: ogx` (`ModulesReady=False`). toolkit-ops `check-platform.sh` reports `platform/dsc-phase` FAIL. The DSC's own `OGXReady` condition is True. The OGX module CR (`default-ogx`) has `Degraded=True`, reason `UnhealthyOGXServers`, message like `Unhealthy OGXServer instances: ai-tenants/lsd-genai-playground, autorag-demo/autorag-ogx`, with `lastTransitionTime` at the time the cluster came back. Every listed OGXServer is `status.phase: Ready` and its pod is Running and serving.
+
+**Cause:** The OGX module operator (`opendatahub-ogx-operator` Deployment in `redhat-ods-applications`) marks servers unhealthy while nodes and the API are coming back, and does not re-evaluate once they recover. Its logs show leader-election/API timeouts at resume time. Status only; nothing is broken. Verified 2026-12-07 on RHOAI 3.5 / OCP 4.22.22 (RHDP sandbox stopped overnight); also seen 2026-12-03.
+
+**Diagnose (read-only):**
+
+```bash
+oc get ogx default-ogx -o jsonpath='{.status.conditions[?(@.type=="Degraded")].message}{"\n"}'
+oc get ogxserver -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,PHASE:.status.phase
+```
+
+If every server listed in the message shows `PHASE` `Ready`, the status is stale. `check-platform.sh` detects this and appends `(stale: every OGXServer the module lists is Ready)` to the dsc-phase FAIL message.
+
+**Fix:** Restart the module operator pod; its Deployment recreates it:
+
+```bash
+oc delete pod -n redhat-ods-applications -l app.kubernetes.io/name=opendatahub-ogx-operator
+```
+
+Within about 20 s `default-ogx` reports `Healthy: No unhealthy OGXServer instances detected` and the DSC goes `Ready`.
+
 ---
 
 ## Financial Loan Demo
