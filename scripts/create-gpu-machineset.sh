@@ -609,10 +609,11 @@ DRA_NODE_TAINT=""
 if [ "$CLI_DRA" = true ]; then
     # No "gpu-worker" in the name: the node-scheduler scale script (*gpu-worker* match) skips it
     MACHINESET_NAME="${CLUSTER_ID}-gpu-dra-${INSTANCE_TYPE}-${AZ}"
-    DRA_NODE_LABEL="          rhoai-toolkit.io/gpu-stack: dra"
-    DRA_NODE_TAINT="        - effect: NoSchedule
-          key: rhoai-toolkit.io/gpu-stack
-          value: dra"
+    # The DRA node label/taint live in lib/manifests/gpu-dra/*.yaml.frag (pre-indented for the MachineSet
+    # template below), so the YAML stays in lib/manifests/ rather than in this script.
+    DRA_FRAG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/manifests/gpu-dra"
+    DRA_NODE_LABEL="$(cat "$DRA_FRAG_DIR/machineset-dra-node-label.yaml.frag")" || exit 1
+    DRA_NODE_TAINT="$(cat "$DRA_FRAG_DIR/machineset-dra-node-taint.yaml.frag")" || exit 1
 fi
 
 # Create the GPU MachineSet YAML

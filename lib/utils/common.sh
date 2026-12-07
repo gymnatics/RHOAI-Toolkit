@@ -146,19 +146,51 @@ check_operator_installed() {
     fi
 }
 
+# Find an unapproved InstallPlan in <namespace> that would install <operator_name>, and either approve it
+# (OLM_APPROVE_SHARED_INSTALLPLAN=true) or explain it. OLM shares InstallPlans per namespace: when ANY
+# subscription there uses installPlanApproval: Manual (the toolkit pins servicemeshoperator3 in
+# openshift-operators, TRK-026), a new Automatic subscription's plan also waits for approval, and it can
+# bundle that Manual operator's pending upgrade. Returns 0 if nothing is pending or it was approved,
+# 1 if a pending plan blocks the install.
+check_pending_installplan() {
+    local operator_name="$1" namespace="$2" plans plan csvs
+    plans=$(oc get installplan -n "$namespace" -o json 2>/dev/null | jq -r --arg op "$operator_name" \
+        '.items[] | select(.spec.approved == false) | select(any(.spec.clusterServiceVersionNames[]; test($op))) | .metadata.name' 2>/dev/null)
+    [ -z "$plans" ] && return 0
+    for plan in $plans; do
+        csvs=$(oc get installplan "$plan" -n "$namespace" -o jsonpath='{.spec.clusterServiceVersionNames}' 2>/dev/null)
+        if [ "${OLM_APPROVE_SHARED_INSTALLPLAN:-false}" = true ]; then
+            print_warning "Approving InstallPlan $plan (bundles: $csvs)"
+            oc patch installplan "$plan" -n "$namespace" --type merge -p '{"spec":{"approved":true}}' >/dev/null || return 1
+        else
+            print_error "InstallPlan $plan for $operator_name needs manual approval (a Manual subscription shares $namespace)."
+            print_info "It also installs/upgrades: $csvs"
+            print_info "Review that list (e.g. a Service Mesh upgrade under the MaaS gateway), then either:"
+            print_info "  oc patch installplan $plan -n $namespace --type merge -p '{\"spec\":{\"approved\":true}}'"
+            print_info "or re-run with OLM_APPROVE_SHARED_INSTALLPLAN=true."
+            return 1
+        fi
+    done
+    return 0
+}
+
 # Wait for operator to be ready
 wait_for_operator_ready() {
     local operator_name="$1"
     local namespace="$2"
     local timeout="${3:-300}"
-    
+
     print_step "Waiting for $operator_name operator to be ready..."
-    
+
     local elapsed=0
     until oc get csv -n "$namespace" 2>/dev/null | grep "$operator_name" | grep -q "Succeeded"; do
         if [ $elapsed -ge $timeout ]; then
             print_warning "Timeout waiting for $operator_name operator"
             return 1
+        fi
+        # After the plan has had time to appear, stop early on a plan that only a human can approve.
+        if [ $elapsed -ge 30 ] && [ $((elapsed % 30)) -eq 0 ]; then
+            check_pending_installplan "$operator_name" "$namespace" || return 1
         fi
         echo "Waiting for $operator_name CSV... (${elapsed}s elapsed)"
         sleep 10

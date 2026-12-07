@@ -1,0 +1,6 @@
+# Written by deploy-external-model.sh --dry-run --output-dir so that `oc apply -k <dir>` works.
+# Variables: EM_KUSTOMIZE_RESOURCES (rendered from fragments/kustomize-resource.yaml.tmpl)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+${EM_KUSTOMIZE_RESOURCES}

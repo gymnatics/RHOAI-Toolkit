@@ -319,12 +319,10 @@ em_render_all() {
     fi
 
     if [ "$out" != "-" ]; then
-        {
-            echo "apiVersion: kustomize.config.k8s.io/v1beta1"
-            echo "kind: Kustomization"
-            echo "resources:"
-            for name in $files; do echo "  - $name"; done
-        } > "$out/kustomization.yaml"
+        # shellcheck disable=SC2086 # $files is a space-separated list of plain file names
+        EM_KUSTOMIZE_RESOURCES=$(em_render_list_block kustomize-resource.yaml.tmpl "  " $files) || return 1
+        export EM_KUSTOMIZE_RESOURCES
+        em_render "$EM_GENERIC_DIR/kustomization.yaml.tmpl" '${EM_KUSTOMIZE_RESOURCES}' > "$out/kustomization.yaml" || return 1
     fi
 }
 
