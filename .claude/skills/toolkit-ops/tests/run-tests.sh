@@ -224,6 +224,32 @@ expect "$WORK/notebooks-fl.tsv" nb:financial-loan-demo registry-auth PASS
 MOCK_AUTH_CODE=403 MOCK_OC_FIXTURE="$WORK/fixture-fl.json" run notebooks-fl-403 check-notebooks.sh --demo financial-loan-demo
 expect "$WORK/notebooks-fl-403.tsv" nb:financial-loan-demo registry-auth FAIL
 
+# pipeline-demo workbench: same registry auth path (RHOAI 3.5), MODEL_REGISTRY_URL via notebook-env
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-pd.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+ready = {"type": "Ready", "status": "True", "reason": "PodReady", "message": ""}
+f["resources"] += [
+    {"kind": "Namespace", "metadata": {"name": "pipeline-demo", "labels": {"opendatahub.io/dashboard": "true"}}},
+    {"kind": "Notebook", "metadata": {"name": "ai-pipelines", "namespace": "pipeline-demo"},
+     "spec": {"template": {"spec": {"containers": [{"image": "x/pytorch:2025.2"}]}}}},
+    {"kind": "Pod", "metadata": {"name": "ai-pipelines-0", "namespace": "pipeline-demo",
+                                 "labels": {"notebook-name": "ai-pipelines"}},
+     "status": {"phase": "Running", "conditions": [ready]}},
+    {"kind": "ConfigMap", "metadata": {"name": "notebook-env", "namespace": "pipeline-demo"},
+     "data": {"S3_ENDPOINT": "http://s3.test:8333", "ARTIFACTS_BUCKET": "artifacts",
+              "MODEL_REGISTRY_URL": "https://model-registry-https.apps.test"}},
+]
+f["exec"]["pipeline-demo/ai-pipelines-0"] = {
+    "env": "S3_ENDPOINT=http://s3.test:8333\nARTIFACTS_BUCKET=artifacts\nMODEL_REGISTRY_URL=https://model-registry-https.apps.test",
+    "git": "4de6f4a 2026-10-20", "missing_modules": [], "missing_files": [], "url_code": "401", "auth_url_code": "200"}
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-pd.json" run notebooks-pd check-notebooks.sh --demo pipeline-demo
+expect "$WORK/notebooks-pd.tsv" nb:pipeline-demo registry-auth PASS
+MOCK_AUTH_CODE=403 MOCK_OC_FIXTURE="$WORK/fixture-pd.json" run notebooks-pd-403 check-notebooks.sh --demo pipeline-demo
+expect "$WORK/notebooks-pd-403.tsv" nb:pipeline-demo registry-auth FAIL
+
 run notebooks-exec check-notebooks.sh --demo feast-demo,maas-ratelimit-demo --execute
 expect "$WORK/notebooks-exec.tsv" nb:feast-demo feast-online-retrieval-exec PASS
 expect "$WORK/notebooks-exec.tsv" nb:feast-demo wb:feature-store-env-drift PASS

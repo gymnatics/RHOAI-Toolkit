@@ -1291,7 +1291,13 @@ oc get rolebinding -n rhoai-model-registries -l rhoai-toolkit/registry-access-fo
 oc get networkpolicy -n rhoai-model-registries
 ```
 
-**Still open:** `pipeline-demo` (`deploy.sh` `REGISTRY_URL`, `pipeline-kfp.py`, `loan-pipeline.yaml`, Elyra `04-register.ipynb`) and the registry calls in `lib/functions/model-catalog.sh` still use the unauthenticated `:8080` URL. See `docs/COMPATIBILITY-TRACKER.md` TRK-029.
+**Also applies (fixed 2026-12-07, offline-verified only, not yet verified live):**
+- `pipeline-demo` KFP `register-model` step fails with 401/403 or an SSL error: the project has no RoleBinding (re-run `demo/pipeline-demo/deploy.sh`, which also covers the `pipeline-runner-<dspa>` ServiceAccount). If the step prints that registration was skipped, `registry_url` is empty: set the run parameter to the Route URL `deploy.sh` printed (`KFP run parameter: registry_url=...`).
+- Elyra `04-register.ipynb`: Elyra nodes do not get `notebook-env`, so add `MODEL_REGISTRY_URL` to the node's environment variables. It skips if unset.
+- `lib/functions/model-catalog.sh` (`catalog_add_from_registry`): "empty token" means `oc whoami -t` returned nothing (certificate kubeconfig); log in with a token (`oc login`). On 401/403 it prints the hint: `oc create rolebinding ... --role=registry-user-<name> --user=<username>`, or use Manage permissions in the dashboard.
+- Role name: the 3.5 Managing model registries guide spells it `registry-users-<name>`, a live cluster showed `registry-user-<name>`; the toolkit matches both. Check with `oc get role -n rhoai-model-registries`.
+
+See `docs/COMPATIBILITY-TRACKER.md` TRK-029.
 
 ---
 

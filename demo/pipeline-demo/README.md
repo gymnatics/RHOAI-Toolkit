@@ -21,8 +21,8 @@ A Kubeflow Pipelines v2 pipeline with 5 components:
 3. **evaluate_model** -- compute accuracy, precision, recall, F1
 4. **register_model** -- upload to S3 and register in Model Registry
 
-Compile: `python pipeline-kfp.py`
-Upload the generated `loan-pipeline.yaml` to RHOAI Dashboard > Pipelines.
+Compile: `python pipeline-kfp.py` (needs `kfp`; `deploy.sh` also compiles it when `kfp` is importable locally, which overwrites the tracked `loan-pipeline.yaml`).
+Upload the generated `loan-pipeline.yaml` to RHOAI Dashboard > Pipelines. The committed YAML has `registry_url` empty; set the `registry_url` run parameter to the Route URL `deploy.sh` prints (see Model Registry below). Compiling inside the workbench bakes in `MODEL_REGISTRY_URL` from `notebook-env`.
 
 ### Elyra Notebook Pipeline (`pipeline-elyra/`)
 
@@ -64,6 +64,19 @@ oc extract secret/pipelines-s3-credentials --to=-
 5. Open a `.pipeline` file and submit -- the runtime should now appear in the dropdown.
 
 > **Note:** The deploy script grants workbench service accounts the `edit` role so Elyra can upload and run pipelines.
+
+## Model Registry (optional)
+
+If a Model Registry exists, `deploy.sh` wires it into the workbench and the pipeline so the register step can create the model, a version and an artifact. Offline-verified only; not yet verified live on a cluster.
+
+- **Detection:** `resolve_model_registry_endpoint` (`lib/functions/model-registry.sh`) reads the Service port names: `https-api` (RHOAI 3.5, 8443, kube-rbac-proxy) or legacy `http-api`. For https it uses the operator's HTTPS Route, because the operator NetworkPolicy `<registry>-https-route` blocks project namespaces from the Service.
+- **Access:** `grant_model_registry_access` creates RoleBinding `<registry>-<project>-sa-access` in `rhoai-model-registries` (label `rhoai-toolkit/registry-access-for=<project>`), binding Group `system:serviceaccounts:<project>` to Role `registry-user-<registry>`. This covers the workbench and the `pipeline-runner-<dspa>` ServiceAccount used by KFP steps. Dashboard alternative: Settings > AI registry settings > Manage permissions > Projects.
+- **Notebook env:** `notebook-env` gets `MODEL_REGISTRY_URL`, `MODEL_REGISTRY_NAME`, `MODEL_REGISTRY_NS`, `MODEL_REGISTRY_CA`, plus `REGISTRY_URL` (alias for older notebooks). With no registry these keys are removed.
+- **KFP:** `register_model` sends the ServiceAccount token as Bearer, trusts a merged CA bundle and fails on 401/403 with a hint. `deploy.sh` compiles with the registry variables unset so `loan-pipeline.yaml` stays cluster-neutral, and prints `KFP run parameter: registry_url=<Route URL>` in the next steps. Set that parameter when you upload via the dashboard; if `registry_url` is empty the step skips registration.
+- **Compile in the workbench:** `python pipeline-kfp.py` uses `MODEL_REGISTRY_URL` from `notebook-env` as the `registry_url` default.
+- **Elyra:** `04-register.ipynb` reads `MODEL_REGISTRY_URL` (falls back to `REGISTRY_URL`) and skips if unset. Elyra pipeline nodes do not get `notebook-env`, so add `MODEL_REGISTRY_URL` to the 04-register node's environment variables.
+- **Cleanup:** `./deploy.sh --delete` removes the RoleBinding.
+- **Known gap:** the KFP register step still uses the default S3 credentials `admin/admin123`; nothing injects real ones into step pods.
 
 ## Data Flow (Elyra Pipeline)
 

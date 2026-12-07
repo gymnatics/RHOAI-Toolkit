@@ -21,6 +21,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$ROOT_DIR/lib/utils/colors.sh"
 source "$ROOT_DIR/lib/utils/common.sh"
 source "$ROOT_DIR/lib/functions/storage-backend.sh"
+source "$ROOT_DIR/lib/functions/model-registry.sh"
 
 NAMESPACE="pipeline-demo"
 # Positional namespace still works (./deploy.sh my-ns); a leading flag (e.g. --delete) is not a namespace
@@ -46,7 +47,9 @@ if [ "$DELETE_MODE" = true ]; then
     oc delete datasciencepipelineapplication pipelines-definition -n "$NAMESPACE" --ignore-not-found 2>/dev/null
     oc delete notebooks.kubeflow.org ai-pipelines -n "$NAMESPACE" --ignore-not-found 2>/dev/null
     oc delete configmap notebook-env -n "$NAMESPACE" --ignore-not-found 2>/dev/null
-    print_success "Pipeline demo removed (DSPA, workbench, notebook-env). Storage and PVCs kept: delete the namespace to remove everything."
+    # Registry access RoleBinding lives in the registry namespace (label selector only)
+    oc delete rolebinding -n rhoai-model-registries -l "rhoai-toolkit/registry-access-for=$NAMESPACE" --ignore-not-found 2>/dev/null || true
+    print_success "Pipeline demo removed (DSPA, workbench, notebook-env, registry RoleBinding). Storage and PVCs kept: delete the namespace to remove everything."
     exit 0
 fi
 
@@ -98,7 +101,7 @@ fi
 # --- Step 4: Compile KFP pipeline if SDK is available ---
 print_step "KFP pipeline..."
 if command -v python3 &>/dev/null && python3 -c "import kfp" 2>/dev/null; then
-    (cd "$SCRIPT_DIR" && python3 pipeline-kfp.py)
+    (cd "$SCRIPT_DIR" && env -u MODEL_REGISTRY_URL -u REGISTRY_URL python3 pipeline-kfp.py)
     print_success "Pipeline compiled to loan-pipeline.yaml"
     print_info "Upload via: RHOAI Dashboard > Pipelines > Import"
 else
@@ -145,13 +148,23 @@ if [ -f "$SCRIPT_DIR/data/sample-loans.csv" ]; then
     || print_warning "Could not upload sample data (notebook 01 needs s3://datasets/sample-loans.csv)"
 fi
 
-# Model Registry REST endpoint for 04-register (port 8080 = REST API without auth); same
-# resolution as financial-loan-demo. Empty if no registry is deployed (04 then reports it).
-REGISTRY_URL=""
-_reg_name=$(oc get modelregistries.modelregistry.opendatahub.io -n rhoai-model-registries \
-    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-[ -z "$_reg_name" ] && oc get svc model-registry -n rhoai-model-registries &>/dev/null && _reg_name="model-registry"
-[ -n "$_reg_name" ] && REGISTRY_URL="http://${_reg_name}.rhoai-model-registries.svc:8080"
+# Resolve the Model Registry endpoint (resolve_model_registry_endpoint), same as
+# financial-loan-demo. RHOAI 3.5: https-api (kube-rbac-proxy) needs a ServiceAccount
+# token plus a RoleBinding to the registry-user Role; clients use the registry's
+# HTTPS Route because the operator NetworkPolicy blocks project namespaces from
+# the Service. Legacy http-api (8080) needs no auth.
+NOTEBOOK_ENV_UNSET=""
+if resolve_model_registry_endpoint "rhoai-model-registries"; then
+    if [ "$MODEL_REGISTRY_AUTH" = "token" ]; then
+        grant_model_registry_access "$NAMESPACE" "$MODEL_REGISTRY_NAME" "$MODEL_REGISTRY_NS" \
+            || print_warning "Could not grant Model Registry access; 04-register / KFP register-model may return 403"
+    fi
+    print_info "Model Registry: ${MODEL_REGISTRY_URL} (auth: ${MODEL_REGISTRY_AUTH})"
+else
+    print_info "No Model Registry found; model registration will be skipped"
+    # Drop stale registry keys that the notebook-env merge would otherwise keep
+    NOTEBOOK_ENV_UNSET="REGISTRY_URL MODEL_REGISTRY_URL MODEL_REGISTRY_NAME MODEL_REGISTRY_NS MODEL_REGISTRY_CA"
+fi
 
 # --- Inject notebook environment variables into workbench ---
 source "$ROOT_DIR/lib/functions/notebook-env.sh"
@@ -162,7 +175,11 @@ inject_notebook_env "$NAMESPACE" \
     "S3_BUCKET=models" \
     "DATA_BUCKET=datasets" \
     "ARTIFACTS_BUCKET=artifacts" \
-    "REGISTRY_URL=${REGISTRY_URL}"
+    "REGISTRY_URL=${MODEL_REGISTRY_URL:-}" \
+    "MODEL_REGISTRY_URL=${MODEL_REGISTRY_URL:-}" \
+    "MODEL_REGISTRY_NAME=${MODEL_REGISTRY_NAME:-}" \
+    "MODEL_REGISTRY_NS=${MODEL_REGISTRY_NS:-}" \
+    "MODEL_REGISTRY_CA=${MODEL_REGISTRY_CA:-}"
 print_success "notebook-env ConfigMap created (auto-injected into workbenches)"
 
 # --- Retry the repo clone in case the workbench wasn't Running yet when
@@ -185,6 +202,10 @@ echo "     pipeline-kfp.py"
 echo "     - data_prep -> train -> evaluate -> register"
 echo "     - Compile: python pipeline-kfp.py"
 echo "     - Upload YAML to RHOAI dashboard Pipelines"
+if [ -n "${MODEL_REGISTRY_URL:-}" ]; then
+    echo "     - KFP run parameter: registry_url=${MODEL_REGISTRY_URL}"
+    echo "       (Elyra nodes: add MODEL_REGISTRY_URL=${MODEL_REGISTRY_URL} to the 04-register node environment variables)"
+fi
 echo ""
 echo "  Elyra notebook pipeline (pipeline-elyra/):"
 echo "     01-data-prep.ipynb -> 02-train.ipynb -> 03-evaluate.ipynb -> 04-register.ipynb"

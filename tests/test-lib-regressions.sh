@@ -11,6 +11,9 @@
 #   29  get_storage_credentials: SeaweedFS / AWS / MinIO secret lookup
 #   30  workbench restart wait, clone_if_missing / clone_repo_in_workbench
 #       with terminating or Pending pods, EvalHub token reuse
+#   TRK-029  Model Registry endpoint/access resolution, pipeline-demo deploy
+#       wiring, KFP pipeline YAML parity, Elyra register notebook, model
+#       catalog registry call (Route + Bearer token + HTTP status)
 #
 # Usage: /bin/bash tests/test-lib-regressions.sh   (works on macOS bash 3.2)
 # Needs: jq, envsubst, base64
@@ -96,7 +99,15 @@ case "$1 $2" in
     "get secret")
         [ "$jp" = "__json__" ] && { cat "$S/secrets.json" 2>/dev/null || echo '{"items":[]}'; exit 0; }
         exit 0 ;;
-    "get svc") [ -f "$S/svc" ] && exit 0; exit 1 ;;
+    "get modelregistries.modelregistry.opendatahub.io") cat "$S/mr-name" 2>/dev/null || exit 1; exit 0 ;;
+    "get svc")
+        case "$jp" in
+            *spec.ports*) cat "$S/svc-ports" 2>/dev/null; exit 0 ;;
+        esac
+        [ -f "$S/svc" ] && exit 0; exit 1 ;;
+    "get route") cat "$S/routes" 2>/dev/null; exit 0 ;;
+    "get role") cat "$S/roles" 2>/dev/null; exit 0 ;;
+    "whoami -t") cat "$S/whoami-token" 2>/dev/null || exit 1; exit 0 ;;
     "get sa")
         case "$jp" in
             *uid*) cat "$S/sa-uid" 2>/dev/null; exit 0 ;;
@@ -111,7 +122,7 @@ case "$1 $2" in
         done
         echo "kind: ConfigMap"; exit 0 ;;
     "patch configmap") printf '%s' "$pval" > "$S/patch-body"; exit 0 ;;
-    "apply -f") cat > /dev/null; exit "${OC_APPLY_RC:-0}" ;;
+    "apply -f") cat > "$S/applied"; exit "${OC_APPLY_RC:-0}" ;;
     "apply -n") cat > /dev/null; exit "${OC_APPLY_RC:-0}" ;;
     "exec "*|"exec"*)
         case "$*" in
@@ -393,6 +404,134 @@ inject "$J" sa-uid-1 "export EVALHUB_TOKEN_ROTATE=1;"
 expect "evalhub: EVALHUB_TOKEN_ROTATE=1 forces mint" "$([ "$(log_count '^create token lmeval-sa')" -eq 1 ]; echo $?)"
 inject "not-a-jwt" sa-uid-1 ""
 expect "evalhub: garbage token -> mint, no crash" "$([ "$RC" -eq 0 ] && [ "$(log_count '^create token lmeval-sa')" -eq 1 ]; echo $?)" "rc=$RC"
+
+################################################################################
+echo "== TRK-029: Model Registry endpoint/access =="
+################################################################################
+MR_SRC="source '$ROOT_DIR/lib/utils/colors.sh'; source '$ROOT_DIR/lib/functions/model-registry.sh'"
+mr_resolve() {   # prints "rc|URL|AUTH|CA|NAME"
+    /bin/bash -c "$MR_SRC; resolve_model_registry_endpoint rhoai-model-registries </dev/null >/dev/null 2>&1; echo \"\$?|\$MODEL_REGISTRY_URL|\$MODEL_REGISTRY_AUTH|\$MODEL_REGISTRY_CA|\$MODEL_REGISTRY_NAME\"" 2>/dev/null
+}
+reset_state
+echo model-registry > "$WORK/state/mr-name"
+printf 'https-api=8443\n' > "$WORK/state/svc-ports"
+printf 'https-api=model-registry-https.apps.test\nhttp-api=model-registry-http.apps.test\n' > "$WORK/state/routes"
+GOT=$(mr_resolve)
+expect "registry: https-api + Route -> Route URL, token, workbench CA" "$([ "$GOT" = "0|https://model-registry-https.apps.test|token|/etc/pki/tls/custom-certs/ca-bundle.crt|model-registry" ]; echo $?)" "got: $GOT"
+
+reset_state
+echo model-registry > "$WORK/state/mr-name"
+printf 'https-api=8443\n' > "$WORK/state/svc-ports"
+GOT=$(mr_resolve)
+expect "registry: https-api, no Route -> .svc:8443 + service CA" "$([ "$GOT" = "0|https://model-registry.rhoai-model-registries.svc:8443|token|/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt|model-registry" ]; echo $?)" "got: $GOT"
+
+reset_state
+echo model-registry > "$WORK/state/mr-name"
+printf 'http-api=8080\n' > "$WORK/state/svc-ports"
+GOT=$(mr_resolve)
+expect "registry: http-api only -> http .svc:8080, AUTH=none" "$([ "$GOT" = "0|http://model-registry.rhoai-model-registries.svc:8080|none||model-registry" ]; echo $?)" "got: $GOT"
+
+reset_state
+GOT=$(mr_resolve)
+expect "registry: no registry -> rc 1, vars empty" "$([ "$GOT" = "1||||" ]; echo $?)" "got: $GOT"
+
+reset_state
+echo "role.rbac.authorization.k8s.io/registry-user-model-registry" > "$WORK/state/roles"
+run /bin/bash -c "$MR_SRC; grant_model_registry_access pipeline-demo model-registry rhoai-model-registries"
+APPLIED=$(cat "$WORK/state/applied" 2>/dev/null)
+expect "registry grant: RoleBinding rendered for the project group" "$([ "$RC" -eq 0 ] && printf '%s' "$APPLIED" | grep -q 'name: model-registry-pipeline-demo-sa-access' && printf '%s' "$APPLIED" | grep -q 'system:serviceaccounts:pipeline-demo' && printf '%s' "$APPLIED" | grep -q 'rhoai-toolkit/registry-access-for: pipeline-demo' && printf '%s' "$APPLIED" | grep -q 'name: registry-user-model-registry' && ! printf '%s' "$APPLIED" | grep -q '\${'; echo $?)" "rc=$RC $OUT $APPLIED"
+
+reset_state
+run /bin/bash -c "$MR_SRC; grant_model_registry_access pipeline-demo model-registry rhoai-model-registries"
+expect "registry grant: no Role -> rc 1, 'Manage permissions' hint" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'Manage permissions' && [ ! -s "$WORK/state/applied" ]; echo $?)" "rc=$RC $OUT"
+
+# --- pipeline-demo deploy.sh wiring ---------------------------------------------
+reset_state
+run /bin/bash "$ROOT_DIR/demo/pipeline-demo/deploy.sh" --delete -n trk-ns
+expect "pipeline-demo --delete: removes registry RoleBinding by label" "$([ "$RC" -eq 0 ] && grep -qF 'delete rolebinding -n rhoai-model-registries -l rhoai-toolkit/registry-access-for=trk-ns' "$STUB_LOG"; echo $?)" "rc=$RC $OUT"
+PD_DEPLOY="$ROOT_DIR/demo/pipeline-demo/deploy.sh"
+expect "pipeline-demo deploy.sh: no hardcoded svc:8080 registry URL" "$(grep -q 'svc:8080' "$PD_DEPLOY"; [ $? -ne 0 ]; echo $?)"
+expect "pipeline-demo deploy.sh: grants registry access" "$(grep -q 'grant_model_registry_access' "$PD_DEPLOY"; echo $?)"
+expect "pipeline-demo deploy.sh: compiles KFP without a registry URL baked in" "$(grep -q 'env -u MODEL_REGISTRY_URL' "$PD_DEPLOY"; echo $?)"
+
+# --- KFP pipeline YAML parity: compiled YAML must embed the current source -------
+PD_YAML="$ROOT_DIR/demo/pipeline-demo/loan-pipeline.yaml"
+PD_PY="$ROOT_DIR/demo/pipeline-demo/pipeline-kfp.py"
+if [ -n "$REAL_YQ" ]; then
+    "$REAL_YQ" -o json "$PD_YAML" > "$WORK/loan-pipeline.json" 2>/dev/null
+    PARITY=$(python3 -I - "$PD_PY" "$WORK/loan-pipeline.json" <<'PYEOF' 2>&1
+import ast, json, sys
+src = open(sys.argv[1]).read()
+doc = json.load(open(sys.argv[2]))
+tree = ast.parse(src)
+funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+lines = src.splitlines()
+pre = "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import *\n\n"
+bad = []
+execs = doc["deploymentSpec"]["executors"]
+for ex, fn in (("exec-data-prep", "data_prep"), ("exec-train-model", "train_model"),
+               ("exec-evaluate-model", "evaluate_model"), ("exec-register-model", "register_model")):
+    node = funcs[fn]
+    body = "\n".join(lines[node.lineno - 1:node.end_lineno])
+    want = pre + body + "\n\n"  # KFP appends the source's own newline plus one more
+    got = execs[ex]["container"]["command"][-1]  # embedded source: last command element (index 6)
+    if got != want:
+        bad.append(ex)
+default = doc["root"]["inputDefinitions"]["parameters"]["registry_url"].get("defaultValue")
+if default != "":
+    bad.append("registry_url default=%r" % (default,))
+print("MISMATCH " + ",".join(bad) if bad else "OK")
+PYEOF
+)
+    expect "loan-pipeline.yaml embeds current pipeline-kfp.py components; registry_url default empty" "$([ "$PARITY" = "OK" ]; echo $?)" "$PARITY"
+else
+    skip "loan-pipeline.yaml parity (mikefarah yq v4 not installed)"
+fi
+
+# --- Elyra 04-register notebook --------------------------------------------------
+NB04="$ROOT_DIR/demo/pipeline-demo/pipeline-elyra/04-register.ipynb"
+NBCHK=$(python3 -I -c "
+import json, ast, sys
+nb = json.load(open(sys.argv[1]))
+for c in nb['cells']:
+    if c['cell_type'] == 'code':
+        ast.parse(''.join(c['source']))
+print('ok', nb['nbformat'], nb['nbformat_minor'])
+" "$NB04" 2>&1)
+expect "04-register.ipynb: valid JSON, code cells parse (nbformat 4.4)" "$([ "$NBCHK" = "ok 4 4" ]; echo $?)" "$NBCHK"
+expect "04-register.ipynb: no hardcoded registry host/port" "$(grep -q ':8080\|team-models' "$NB04"; [ $? -ne 0 ]; echo $?)"
+expect "04-register.ipynb: Bearer auth and raise_for_status" "$(grep -q 'raise_for_status' "$NB04" && grep -q 'Authorization' "$NB04"; echo $?)"
+
+# --- model catalog: catalog_add_from_registry -------------------------------------
+cat > "$WORK/bin/curl" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$STUB_STATE/curl.log"
+cat "$STUB_STATE/curl-body" 2>/dev/null
+printf '\n%s\n' "$(cat "$STUB_STATE/curl-code" 2>/dev/null || echo 200)"
+EOF
+chmod +x "$WORK/bin/curl"
+catalog_registry_setup() {
+    reset_state
+    echo model-registry > "$WORK/state/mr-name"
+    printf 'https-api=8443\n' > "$WORK/state/svc-ports"
+    printf 'https-api=model-registry-https.apps.test\n' > "$WORK/state/routes"
+    echo '{"items":[]}' > "$WORK/state/curl-body"
+}
+CAT_RUN="source '$ROOT_DIR/lib/functions/model-catalog.sh'; catalog_add_from_registry"
+catalog_registry_setup
+echo tok-abc > "$WORK/state/whoami-token"
+run /bin/bash -c "$CAT_RUN"
+expect "catalog registry: Route URL + Bearer token used, rc 0" "$([ "$RC" -eq 0 ] && grep -qF 'https://model-registry-https.apps.test/api/model_registry/v1alpha3/registered_models' "$WORK/state/curl.log" && grep -qF 'Authorization: Bearer tok-abc' "$WORK/state/curl.log"; echo $?)" "rc=$RC $OUT"
+
+catalog_registry_setup
+run /bin/bash -c "$CAT_RUN"
+expect "catalog registry: empty token -> rc 1, no curl call" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'oc whoami -t' && [ ! -f "$WORK/state/curl.log" ]; echo $?)" "rc=$RC $OUT"
+
+catalog_registry_setup
+echo tok-abc > "$WORK/state/whoami-token"
+echo 403 > "$WORK/state/curl-code"
+run /bin/bash -c "$CAT_RUN"
+expect "catalog registry: HTTP 403 -> rc 1, registry-user hint" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'registry-user'; echo $?)" "rc=$RC $OUT"
 
 ################################################################################
 echo
