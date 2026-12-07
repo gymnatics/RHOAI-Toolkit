@@ -366,17 +366,29 @@ _show_model_registry_summary() {
     echo -e "${YELLOW}CLI:${NC}"
     echo "  oc get modelregistry.modelregistry.opendatahub.io -n $registry_ns"
     echo ""
-    echo -e "${YELLOW}Python SDK:${NC}"
+    # RHOAI 3.5 serves the REST API behind kube-rbac-proxy: every call needs a
+    # Bearer token whose identity is bound to the registry-user Role.
+    echo -e "${YELLOW}API access (Bearer token required):${NC}"
     if [ -n "$rest_route" ]; then
+        echo "  curl -H \"Authorization: Bearer \$(oc whoami -t)\" \\"
+        echo "    https://$rest_route/api/model_registry/v1alpha3/registered_models"
+        echo ""
         echo "  from model_registry import ModelRegistry"
-        echo "  registry = ModelRegistry(server_address=\"https://$rest_route\", author=\"user@example.com\")"
+        echo "  registry = ModelRegistry(server_address=\"https://$rest_route\", port=443,"
+        echo "                           author=\"<you>\", user_token=\"<oc whoami -t or SA token>\")"
     else
         echo "  # Get route: oc get route -n $registry_ns | grep $registry_name"
     fi
     echo ""
     echo -e "${YELLOW}Permissions:${NC}"
-    echo "  # Add users to auto-created group:"
-    echo "  oc adm groups add-users ${registry_name}-users <username>"
+    echo "  # The default ${registry_name}-users group is deprecated since RHOAI 3.4."
+    echo "  # Bind users or projects to the operator-created Role instead:"
+    echo "  Dashboard: Settings → Model resources and operations → AI registry settings"
+    echo "             → Manage permissions → Users / Projects"
+    echo "  oc create rolebinding ${registry_name}-<username> -n $registry_ns \\"
+    echo "    --role=registry-user-${registry_name} --user=<username>"
+    echo "  # All ServiceAccounts of a project (workbenches, pipelines):"
+    echo "  source lib/functions/model-registry.sh && grant_model_registry_access <project>"
     echo ""
 }
 
