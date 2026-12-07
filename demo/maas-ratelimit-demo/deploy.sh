@@ -136,19 +136,66 @@ if [ -n "$FIRST_MODEL_NAME" ] && is_rhoai_34_or_higher; then
     if [ -z "$_sub_a" ]; then
         print_warning "No Active MaaS subscription for ${FIRST_MODEL_NS}/${FIRST_MODEL_NAME}: notebooks need MAAS_API_KEY set by hand"
     else
-        _key_a=$(get_maas_api_key "$_sub_a" "${MAAS_KEY_EXPIRES:-168h}" 2>/dev/null || true)
-        _key_b=""
-        [ "$_sub_b" != "$_sub_a" ] && _key_b=$(get_maas_api_key "$_sub_b" "${MAAS_KEY_EXPIRES:-168h}" 2>/dev/null || true)
-        if [ -n "$_key_a" ]; then
-            oc create secret generic maas-api-keys -n "$NAMESPACE" \
-                --from-literal=MAAS_API_KEY="$_key_a" \
-                ${_key_b:+--from-literal=MAAS_API_KEY_B="$_key_b"} \
-                --dry-run=client -o yaml | oc apply -f - >/dev/null
-            oc label secret maas-api-keys -n "$NAMESPACE" toolkit.rhoai/notebook-env=true --overwrite >/dev/null
+        # Reuse the existing maas-api-keys Secret when it still matches (same subscriptions,
+        # not close to expiry, keys still accepted). Minting new keys every run changes the
+        # Secret resourceVersion and restarts every workbench. MAAS_KEY_ROTATE=1 forces a mint.
+        _reuse_keys=false
+        _key_exp="${MAAS_KEY_EXPIRES:-168h}"
+        if [ "${MAAS_KEY_ROTATE:-0}" != "1" ]; then
+            _sec_json=$(oc get secret maas-api-keys -n "$NAMESPACE" -o json 2>/dev/null || true)
+            if [ -n "$_sec_json" ]; then
+                _ann_subs=$(printf '%s' "$_sec_json" | jq -r '.metadata.annotations["toolkit.rhoai/maas-subscriptions"] // empty' 2>/dev/null || true)
+                _ann_exp=$(printf '%s' "$_sec_json" | jq -r '.metadata.annotations["toolkit.rhoai/maas-key-expires-at"] // empty' 2>/dev/null || true)
+                # Annotation lists the subscriptions actually minted ("A,B", or "A," when key B
+                # was not mintable or B == A), so an unmintable B does not force a re-mint every run.
+                if { [ "$_ann_subs" = "${_sub_a},${_sub_b}" ] || [ "$_ann_subs" = "${_sub_a}," ]; } \
+                    && [[ "$_ann_exp" =~ ^[0-9]+$ ]] \
+                    && [ "$_ann_exp" -gt $(( $(date +%s) + 86400 )) ]; then
+                    _reuse_keys=true
+                    _keys_to_check=$(printf '%s' "$_sec_json" | jq -r '.data.MAAS_API_KEY // empty | @base64d' 2>/dev/null || true)
+                    [ -n "$_keys_to_check" ] || _reuse_keys=false
+                    if [ "$_ann_subs" = "${_sub_a},${_sub_b}" ] && [ "$_sub_b" != "$_sub_a" ]; then
+                        _key_b_old=$(printf '%s' "$_sec_json" | jq -r '.data.MAAS_API_KEY_B // empty | @base64d' 2>/dev/null || true)
+                        [ -n "$_key_b_old" ] || _reuse_keys=false
+                        _keys_to_check="${_keys_to_check}
+${_key_b_old}"
+                    fi
+                    if [ "$_reuse_keys" = true ]; then
+                        while IFS= read -r _k; do
+                            [ -z "$_k" ] && continue
+                            _code=$(curl -sk -o /dev/null -w '%{http_code}' "$MAAS_ENDPOINT_URL/v1/models" -H "Authorization: Bearer $_k" 2>/dev/null || true)
+                            [ "$_code" = "200" ] || _reuse_keys=false
+                        done <<< "$_keys_to_check"
+                    fi
+                fi
+            fi
+            _sec_json="" _keys_to_check="" _key_b_old="" _k=""
+        fi
+
+        if [ "$_reuse_keys" = true ]; then
+            print_info "Reusing existing MaaS API keys (secret maas-api-keys; MAAS_KEY_ROTATE=1 to re-mint)"
             attach_secret_to_notebooks "$NAMESPACE" maas-api-keys
-            print_success "MaaS API keys created (A: ${_sub_a}${_key_b:+, B: ${_sub_b}}, expire in ${MAAS_KEY_EXPIRES:-168h}) -> secret maas-api-keys"
         else
-            print_warning "Could not mint a MaaS API key for subscription ${_sub_a}; set MAAS_API_KEY by hand"
+            _key_a=$(get_maas_api_key "$_sub_a" "$_key_exp" 2>/dev/null || true)
+            _key_b=""
+            [ "$_sub_b" != "$_sub_a" ] && _key_b=$(get_maas_api_key "$_sub_b" "$_key_exp" 2>/dev/null || true)
+            if [ -n "$_key_a" ]; then
+                oc create secret generic maas-api-keys -n "$NAMESPACE" \
+                    --from-literal=MAAS_API_KEY="$_key_a" \
+                    ${_key_b:+--from-literal=MAAS_API_KEY_B="$_key_b"} \
+                    --dry-run=client -o yaml | oc apply -f - >/dev/null
+                if [[ "$_key_exp" =~ ^[0-9]+h$ ]]; then
+                    _exp_epoch=$(( $(date +%s) + ${_key_exp%h} * 3600 ))
+                    oc annotate secret maas-api-keys -n "$NAMESPACE" --overwrite \
+                        "toolkit.rhoai/maas-subscriptions=${_sub_a},${_key_b:+${_sub_b}}" \
+                        "toolkit.rhoai/maas-key-expires-at=${_exp_epoch}" >/dev/null
+                fi
+                oc label secret maas-api-keys -n "$NAMESPACE" toolkit.rhoai/notebook-env=true --overwrite >/dev/null
+                attach_secret_to_notebooks "$NAMESPACE" maas-api-keys
+                print_success "MaaS API keys created (A: ${_sub_a}${_key_b:+, B: ${_sub_b}}, expire in ${_key_exp}) -> secret maas-api-keys"
+            else
+                print_warning "Could not mint a MaaS API key for subscription ${_sub_a}; set MAAS_API_KEY by hand"
+            fi
         fi
     fi
 fi

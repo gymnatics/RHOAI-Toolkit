@@ -103,22 +103,41 @@ _patch_ogx_config_remove_offline_models() {
     # Check if nomic model is registered — only patch if needed
     if echo "$_config" | grep -q "nomic-ai/nomic-embed-text"; then
         print_info "Removing offline-unavailable models (nomic-embed-text) from OGX config"
-        # Use python for reliable YAML manipulation
-        _config=$(echo "$_config" | python3 -c "
+        # Reliable YAML manipulation: PyYAML if importable, else mikefarah yq v4
+        local _py _err _rc=0 _new=""
+        _err=$(mktemp)
+        _py=$(find_python_yaml || true)
+        if [ -n "$_py" ]; then
+            _new=$(printf '%s\n' "$_config" | "$_py" -c "
 import sys, yaml
 
-config = yaml.safe_load(sys.stdin.read())
+config = yaml.safe_load(sys.stdin.read()) or {}
 
-# Filter registered_resources.models — keep only models whose provider_model_id
-# doesn't reference nomic-ai (offline-unavailable)
-if 'registered_resources' in config and 'models' in config['registered_resources']:
-    config['registered_resources']['models'] = [
-        m for m in config['registered_resources']['models']
-        if 'nomic-ai' not in m.get('provider_model_id', '') and 'nomic-ai' not in m.get('model_id', '')
+# Filter registered_resources.models: drop models whose provider_model_id or
+# model_id references nomic-ai (offline-unavailable). Leave the rest untouched.
+rr = config.get('registered_resources')
+if isinstance(rr, dict) and rr.get('models') is not None:
+    rr['models'] = [
+        m for m in rr['models']
+        if 'nomic-ai' not in ((m.get('provider_model_id') or '') + (m.get('model_id') or ''))
     ]
 
 yaml.dump(config, sys.stdout, default_flow_style=False, sort_keys=False)
-" 2>/dev/null)
+" 2>"$_err") || _rc=$?
+        elif have_yq_v4; then
+            _new=$(printf '%s\n' "$_config" | yq 'with(.registered_resources.models | select(. != null); . |= map(select(((.provider_model_id // "") + (.model_id // "")) | contains("nomic-ai") | not)))' 2>"$_err") || _rc=$?
+        else
+            echo "no PyYAML or yq v4 available" > "$_err"
+            _rc=1
+        fi
+        if [ "$_rc" -ne 0 ]; then
+            _new=""
+        fi
+        if [ -z "$_new" ]; then
+            print_warning "YAML filter failed: $(cat "$_err")"
+        fi
+        rm -f "$_err"
+        _config="$_new"
 
         if [ -n "$_config" ]; then
             oc create configmap llama-stack-config \
@@ -176,6 +195,8 @@ fi
 
 # --- Step 0: Verify prerequisites ---
 print_step "Checking prerequisites..."
+
+require_yaml_tool "AutoRAG OGX config patch" || exit 1
 
 # Check Llama Stack Operator (3.4-) or OGX Operator (3.5+; DSC field: ogx, was llamastackoperator)
 if [ "$USE_OGX" = true ]; then

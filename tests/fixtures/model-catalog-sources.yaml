@@ -1,0 +1,8 @@
+source: Sample
+models:
+- name: model-a
+  description: first
+- name: evil'name
+  description: second
+- name: model-b
+  description: third

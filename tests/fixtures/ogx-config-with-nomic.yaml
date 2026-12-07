@@ -1,0 +1,14 @@
+version: 2
+registered_resources:
+  models:
+  - model_id: granite-embedding-125m
+    provider_model_id: ibm-granite/granite-embedding-125m-english
+    provider_id: sentence-transformers
+    model_type: embedding
+  - model_id: nomic-embed
+    provider_model_id: nomic-ai/nomic-embed-text-v1.5
+    provider_id: sentence-transformers
+    model_type: embedding
+  - model_id: chat-model
+    provider_id: vllm
+    model_type: llm

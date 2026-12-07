@@ -124,22 +124,33 @@ catalog_remove() {
         return 1
     fi
 
-    local updated_yaml
-    updated_yaml=$(echo "$current_yaml" | python3 -c "
-import sys, yaml
+    if ! type find_python_yaml &>/dev/null; then
+        source "$_CATALOG_LIB_DIR/lib/utils/os-compat.sh"
+    fi
+
+    require_yaml_tool "Model catalog edit" || return 1
+
+    local updated_yaml _py _rc=0
+    _py=$(find_python_yaml || true)
+    if [ -n "$_py" ]; then
+        updated_yaml=$(printf '%s\n' "$current_yaml" | MODEL_NAME="$model_name" "$_py" -c "
+import os, sys, yaml
 data = yaml.safe_load(sys.stdin.read())
 if data and 'models' in data:
-    data['models'] = [m for m in data['models'] if m.get('name') != '$model_name']
+    data['models'] = [m for m in data['models'] if m.get('name') != os.environ['MODEL_NAME']]
     yaml.dump(data, sys.stdout, default_flow_style=False)
-" 2>/dev/null)
+") || _rc=$?
+    else
+        updated_yaml=$(printf '%s\n' "$current_yaml" | MODEL_NAME="$model_name" yq '.models |= map(select(.name != strenv(MODEL_NAME)))') || _rc=$?
+    fi
 
-    if [ -z "$updated_yaml" ]; then
-        print_error "Failed to parse catalog YAML (python3 + PyYAML required)"
+    if [ "$_rc" -ne 0 ] || [ -z "$updated_yaml" ]; then
+        print_error "Failed to parse catalog YAML"
         return 1
     fi
 
     oc patch configmap "$CATALOG_CONFIGMAP" -n "$CATALOG_NAMESPACE" \
-        --type merge -p "{\"data\":{\"sample-catalog.yaml\":$(echo "$updated_yaml" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')}}"
+        --type merge -p "$(printf '%s\n' "$updated_yaml" | jq -Rs '{data:{"sample-catalog.yaml":.}}')"
 
     print_success "$model_name removed from catalog"
     print_info "Restart model-catalog pods to pick up changes:"

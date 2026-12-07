@@ -152,6 +152,7 @@ def cmd_exec(args):
         code = cmd[2] if len(cmd) > 2 else ""
         m = re.match(r"import (\S+)$", code)
         if m: return 1 if m.group(1) in ex.get("missing_modules", []) else 0
+        if "serviceaccount/token" in code: print(os.environ.get("MOCK_AUTH_CODE") or ex.get("auth_url_code", "401")); return 0
         if "urllib" in code: print(ex.get("url_code", "401")); return 0
         return 0
     if prog == "bash": print(f"EXIT={ex.get('exec_rc', 0)}"); return 0

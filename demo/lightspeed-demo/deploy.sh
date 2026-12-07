@@ -34,6 +34,11 @@ check_prerequisites() {
         exit 1
     fi
 
+    if ! command -v jq &>/dev/null; then
+        echo_error "jq is required but not installed."
+        exit 1
+    fi
+
     # Capture into a variable before grep -q: under `set -o pipefail`, grep -q exits
     # as soon as it finds a match, which can SIGPIPE `oc get csv` mid-write and make
     # the whole pipeline report failure even though the match succeeded.
@@ -177,18 +182,15 @@ deploy_olsconfig() {
     echo_info "Deploying OLSConfig..."
 
     export MCP_SERVER_NAMESPACE MCP_SERVER_NAME
+    local _vars='${OLS_PROVIDER_NAME} ${OLS_MODEL_URL} ${OLS_CREDENTIALS_SECRET} ${OLS_MODEL_NAME} ${OLS_CONTEXT_WINDOW_SIZE} ${MCP_SERVER_NAME} ${MCP_SERVER_NAMESPACE}'
     if [[ "${MCP_SERVER_ENABLED:-false}" == "true" ]]; then
-        envsubst < "$SCRIPT_DIR/manifests/olsconfig.yaml" | oc apply -f -
+        envsubst "$_vars" < "$SCRIPT_DIR/manifests/olsconfig.yaml" | oc apply -f -
     else
-        # Deploy without custom MCP server
-        envsubst < "$SCRIPT_DIR/manifests/olsconfig.yaml" | \
-            python3 -c "
-import yaml, sys
-config = yaml.safe_load(sys.stdin)
-del config['spec']['mcpServers']
-del config['spec']['featureGates']
-yaml.dump(config, sys.stdout, default_flow_style=False)
-" | oc apply -f -
+        # Deploy without custom MCP server (strip the fields with jq; no PyYAML needed)
+        envsubst "$_vars" < "$SCRIPT_DIR/manifests/olsconfig.yaml" | \
+            oc create --dry-run=client -o json -f - | \
+            jq 'del(.spec.mcpServers, .spec.featureGates)' | \
+            oc apply -f -
     fi
 
     echo_info "Waiting for Lightspeed to become ready..."

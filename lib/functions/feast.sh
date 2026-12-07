@@ -180,11 +180,12 @@ deploy_banking_demo() {
     export FEAST_PROJECT="$feast_project"
     export GIT_REF="$git_ref"
     export GIT_URL="$git_url"
+    local _rc=0
     envsubst '${FEAST_LABELS} ${FEAST_PROJECT} ${GIT_REF} ${GIT_URL}' \
-        < "$_FEAST_LIB_DIR/lib/manifests/feast/featurestore-restapi-false.yaml" | oc apply -n "$namespace" -f -
+        < "$_FEAST_LIB_DIR/lib/manifests/feast/featurestore-restapi-false.yaml" | oc apply -n "$namespace" -f - || _rc=$?
     unset FEAST_LABELS FEAST_PROJECT GIT_REF GIT_URL
     
-    if [ $? -ne 0 ]; then
+    if [ "$_rc" -ne 0 ]; then
         print_error "Failed to create FeatureStore"
         return 1
     fi
@@ -480,11 +481,12 @@ setup_feature_store() {
     export FEAST_PROJECT="$feast_project"
     export GIT_REF="$git_ref"
     export GIT_URL="$git_url"
+    local _rc=0
     envsubst '${EXTRA_LABELS} ${FEAST_PROJECT} ${GIT_REF} ${GIT_URL}' \
-        < "$_FEAST_LIB_DIR/lib/manifests/feast/featurestore-restapi-true.yaml" | oc apply -n "$namespace" -f -
+        < "$_FEAST_LIB_DIR/lib/manifests/feast/featurestore-restapi-true.yaml" | oc apply -n "$namespace" -f - || _rc=$?
     unset EXTRA_LABELS FEAST_PROJECT GIT_REF GIT_URL
     
-    if [ $? -ne 0 ]; then
+    if [ "$_rc" -ne 0 ]; then
         print_error "Failed to create FeatureStore"
         return 1
     fi

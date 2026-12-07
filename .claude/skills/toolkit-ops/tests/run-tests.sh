@@ -196,6 +196,34 @@ expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo url:MAAS_ENDPOINT PASS
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo maas-ratelimit-test-exec INFO
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo maas-traffic-generator-exec INFO
 
+# financial-loan workbench: Model Registry over HTTPS 8443 with ServiceAccount token (RHOAI 3.5)
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-fl.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+ready = {"type": "Ready", "status": "True", "reason": "PodReady", "message": ""}
+for r in f["resources"]:
+    if r["kind"] == "Pod" and r["metadata"]["name"] == "model-training-0":
+        r["status"]["conditions"] = [ready]
+f["resources"] += [
+    {"kind": "Namespace", "metadata": {"name": "financial-loan-demo", "labels": {"opendatahub.io/dashboard": "true"}}},
+    {"kind": "Notebook", "metadata": {"name": "model-training", "namespace": "financial-loan-demo"},
+     "spec": {"template": {"spec": {"containers": [{"image": "x/pytorch:2025.2"}]}}}},
+    {"kind": "ConfigMap", "metadata": {"name": "notebook-env", "namespace": "financial-loan-demo"},
+     "data": {"S3_ENDPOINT": "http://s3.test:8333", "AWS_ACCESS_KEY_ID": "ak", "AWS_SECRET_ACCESS_KEY": "sk",
+              "S3_BUCKET_DATA": "datasets", "S3_BUCKET_MODELS": "models",
+              "MODEL_REGISTRY_URL": "https://model-registry.rhoai-model-registries.svc:8443"}},
+]
+f["exec"]["financial-loan-demo/model-training-0"] = {
+    "env": "S3_ENDPOINT=http://s3.test:8333\nAWS_ACCESS_KEY_ID=ak\nAWS_SECRET_ACCESS_KEY=sk\nS3_BUCKET_DATA=datasets\nS3_BUCKET_MODELS=models\nMODEL_REGISTRY_URL=https://model-registry.rhoai-model-registries.svc:8443",
+    "git": "4de6f4a 2026-10-20", "missing_modules": [], "missing_files": [], "url_code": "401", "auth_url_code": "200"}
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-fl.json" run notebooks-fl check-notebooks.sh --demo financial-loan-demo
+expect "$WORK/notebooks-fl.tsv" nb:financial-loan-demo url:MODEL_REGISTRY_URL PASS
+expect "$WORK/notebooks-fl.tsv" nb:financial-loan-demo registry-auth PASS
+MOCK_AUTH_CODE=403 MOCK_OC_FIXTURE="$WORK/fixture-fl.json" run notebooks-fl-403 check-notebooks.sh --demo financial-loan-demo
+expect "$WORK/notebooks-fl-403.tsv" nb:financial-loan-demo registry-auth FAIL
+
 run notebooks-exec check-notebooks.sh --demo feast-demo,maas-ratelimit-demo --execute
 expect "$WORK/notebooks-exec.tsv" nb:feast-demo feast-online-retrieval-exec PASS
 expect "$WORK/notebooks-exec.tsv" nb:feast-demo wb:feature-store-env-drift PASS

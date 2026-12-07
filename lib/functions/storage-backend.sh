@@ -24,6 +24,9 @@
 #   S3_ACCESS_KEY        — Override access key (default: auto-generated or 'admin')
 #   S3_SECRET_KEY        — Override secret key (default: auto-generated or 'admin123')
 #   S3_STORAGE_SIZE      — Override PVC size (default: 200Gi)
+#
+# Credential lookup: get_storage_credentials NAMESPACE (exports S3_ACCESS_KEY /
+# S3_SECRET_KEY from the cluster; sets STORAGE_CREDENTIALS_SOURCE)
 ################################################################################
 
 _STORAGE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -506,6 +509,52 @@ delete_storage_bucket() {
             fi
             ;;
     esac
+}
+
+################################################################################
+# get_storage_credentials NAMESPACE
+#
+# Reads S3 credentials back from the cluster (single `oc get secret -o json`).
+# Lookup order:
+#   1. seaweedfs-s3-config (s3.json; Admin identity preferred)
+#   2. Any secret with AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY
+#      (pipelines-s3-credentials first, then aws-connection-*, then others)
+#   3. MinIO: MINIO_ROOT_USER/MINIO_ROOT_PASSWORD, minio_root_user/
+#      minio_root_password, accesskey/secretkey
+#
+# Exports: S3_ACCESS_KEY, S3_SECRET_KEY; sets STORAGE_CREDENTIALS_SOURCE
+# (secret name). Returns 0 if found, 1 otherwise. Never prints key values.
+################################################################################
+get_storage_credentials() {
+    local ns="${1:?namespace required}"
+    local found src ak sk
+
+    STORAGE_CREDENTIALS_SOURCE=""
+    found=$(oc get secret -n "$ns" -o json 2>/dev/null | jq -r '
+        def pair(a; b): [ .items[]? | select(.data[a] and .data[b])
+            | [.metadata.name, (.data[a] | @base64d), (.data[b] | @base64d)] ];
+        def rank: if .[0] == "pipelines-s3-credentials" then 0
+                  elif (.[0] | startswith("aws-connection-")) then 1 else 2 end;
+        (
+          [ .items[]? | select(.metadata.name == "seaweedfs-s3-config")
+            | (.data["s3.json"] // empty | @base64d | fromjson
+               | ((.identities // []) | ((map(select((.actions // []) | index("Admin"))) + .)[0]) | .credentials[0]?)
+               | select(. != null and .accessKey and .secretKey)
+               | ["seaweedfs-s3-config", .accessKey, .secretKey]) ]
+          + (pair("AWS_ACCESS_KEY_ID"; "AWS_SECRET_ACCESS_KEY") | sort_by(rank))
+          + pair("MINIO_ROOT_USER"; "MINIO_ROOT_PASSWORD")
+          + pair("minio_root_user"; "minio_root_password")
+          + pair("accesskey"; "secretkey")
+        ) | .[0] // empty | @tsv' 2>/dev/null) || true
+
+    [ -n "$found" ] || return 1
+    IFS=$'\t' read -r src ak sk <<< "$found"
+    [ -n "$ak" ] && [ -n "$sk" ] || return 1
+
+    export S3_ACCESS_KEY="$ak"
+    export S3_SECRET_KEY="$sk"
+    STORAGE_CREDENTIALS_SOURCE="$src"
+    return 0
 }
 
 ################################################################################
