@@ -72,6 +72,29 @@ expect "$WORK/platform.tsv" operators rhods-operator PASS
 expect "$WORK/platform.tsv" operators rhcl-version PASS
 expect "$WORK/platform.tsv" operators jobset-operator SKIP
 expect "$WORK/platform.tsv" platform dsc-phase PASS
+
+# Stale OGX module status: DSC says "modules are degraded: ogx" but the listed OGXServer is Ready
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-ogx-stale.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+for r in f["resources"]:
+    if r["kind"] == "DataScienceCluster":
+        r["status"]["phase"] = "Not Ready"
+        for c in r["status"]["conditions"]:
+            if c["type"] == "Ready":
+                c.update(status="False", reason="Degraded", message="Some modules are degraded: ogx")
+f["resources"] += [
+    {"kind": "OGX", "metadata": {"name": "default-ogx"}, "status": {"conditions": [
+        {"type": "Degraded", "status": "True", "reason": "UnhealthyOGXServers",
+         "message": "Unhealthy OGXServer instances: autorag-demo/autorag-ogx"}]}},
+    {"kind": "OGXServer", "metadata": {"name": "autorag-ogx", "namespace": "autorag-demo"}, "status": {"phase": "Ready"}},
+]
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-ogx-stale.json" run platform-ogx-stale check-platform.sh
+expect "$WORK/platform-ogx-stale.tsv" platform dsc-phase FAIL
+grep -q 'stale: every OGXServer the module lists is Ready' "$WORK/platform-ogx-stale.tsv" && grep -q 'opendatahub-ogx-operator' "$WORK/platform-ogx-stale.tsv" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: stale OGX module status not detected"; }
 expect "$WORK/platform.tsv" dsc ogx FAIL
 expect "$WORK/platform.tsv" dsc dashboard PASS
 expect "$WORK/platform.tsv" dsc kueue INFO

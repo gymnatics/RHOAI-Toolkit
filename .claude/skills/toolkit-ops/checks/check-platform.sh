@@ -113,7 +113,25 @@ if [ "$dsc_phase" = "Ready" ]; then
     record platform dsc-phase PASS "DSC $dsc_name phase Ready"
 else
     msg="$(echo "$dsc_json" | jq -r '[.status.conditions[]? | select(.type=="Ready")][0].message // ""' | cut -c1-200)"
-    record platform dsc-phase FAIL "DSC $dsc_name phase=${dsc_phase:-?} $msg" "oc describe dsc $dsc_name; see per-component results below"
+    hint="oc describe dsc $dsc_name; see per-component results below"
+    # The OGX module lists unhealthy OGXServers but does not re-check them once they recover (seen after every
+    # cluster stop/start on RHOAI 3.5), so the DSC stays "Some modules are degraded: ogx" with healthy servers.
+    if [[ "$msg" == *"modules are degraded: ogx"* ]]; then
+        ogx_bad="$(k get ogx default-ogx -o json | jq -r '[.status.conditions[]? | select(.type=="Degraded" and .status=="True")][0].message // ""' \
+            | sed -n 's/.*Unhealthy OGXServer instances: //p' | tr ',' '\n' | tr -d ' ')"
+        if [ -n "$ogx_bad" ]; then
+            stale=true
+            while IFS=/ read -r ons oname; do
+                [ -z "$oname" ] && continue
+                [ "$(k get ogxserver "$oname" -n "$ons" -o json | jq -r '.status.phase // ""')" = Ready ] || stale=false
+            done <<< "$ogx_bad"
+            if $stale; then
+                msg="$msg (stale: every OGXServer the module lists is Ready)"
+                hint="Stale OGX module status: oc delete pod -n redhat-ods-applications -l app.kubernetes.io/name=opendatahub-ogx-operator (needs approval); docs/TROUBLESHOOTING.md 'DSC Not Ready: ogx degraded'"
+            fi
+        fi
+    fi
+    record platform dsc-phase FAIL "DSC $dsc_name phase=${dsc_phase:-?} $msg" "$hint"
 fi
 [ -n "$reconcile" ] && { [ "$reconcile" = "True" ] && record platform dsc-reconcile PASS "ReconcileComplete=True" || record platform dsc-reconcile WARN "ReconcileComplete=$reconcile"; }
 gate="$(echo "$dsc_json" | jq -r '[.status.conditions[]? | select(.type=="ProvisioningProgress" and .reason=="AdminAckRequired")] | length')"
