@@ -1,0 +1,75 @@
+# Optional Dev Spaces editor: a browser terminal (ttyd) instead of VS Code, so a workspace opens straight
+# into a shell where `claude` runs. Applied by deploy.sh --terminal-editor.
+# Variables (explicit envsubst list): DEVSPACES_NS WORKSPACE_IMAGE CLAUDE_ICON_B64
+#
+# How it works: Dev Spaces lists every ConfigMap in its namespace labelled
+# app.kubernetes.io/component=editor-definition under "Choose an Editor". The component below is a
+# container contribution (controller.devfile.io/container-contribution), so its command and endpoint are
+# merged into the workspace's own container: ttyd must exist in the workspace image (the demo image
+# ships a pinned, sha256-verified ttyd). Editor id for factory URLs: rhoai-toolkit/claude-terminal/latest
+# (?che-editor=rhoai-toolkit/claude-terminal/latest).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-coding-claude-terminal-editor
+  namespace: ${DEVSPACES_NS}
+  labels:
+    app.kubernetes.io/component: editor-definition
+    app.kubernetes.io/part-of: che.eclipse.org
+    app.kubernetes.io/instance: devspaces
+    app.kubernetes.io/name: devspaces
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/created-by: devspaces-claude-demo
+data:
+  claude-terminal.yaml: |
+    schemaVersion: 2.2.2
+    metadata:
+      name: claude-terminal
+      displayName: Claude Code Terminal
+      description: Browser terminal with Claude Code against a model served from OpenShift AI (demo; not supported by Anthropic). Run `claude` to start.
+      version: latest
+      attributes:
+        publisher: rhoai-toolkit
+        version: latest
+        arch:
+          - x86_64
+        firstPublicationDate: "2026-12-07"
+        # The dashboard base64-encodes iconData itself, so it must be raw SVG text (a base64 PNG renders
+        # broken, seen live). The Claude logo PNG is embedded in the SVG as a data URI.
+        iconMediatype: image/svg+xml
+        iconData: '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 48 48" width="48" height="48"><image width="48" height="48" xlink:href="data:image/png;base64,${CLAUDE_ICON_B64}" href="data:image/png;base64,${CLAUDE_ICON_B64}"/></svg>'
+    components:
+      - name: claude-terminal-runtime
+        attributes:
+          app.kubernetes.io/component: claude-terminal-runtime
+          app.kubernetes.io/part-of: terminal.eclipse.org
+          controller.devfile.io/container-contribution: true
+        container:
+          image: ${WORKSPACE_IMAGE}
+          # Through the UDI entrypoint (it registers the arbitrary OpenShift UID, then exec "$@"), otherwise
+          # bash prints "id: cannot find name for user ID" (seen live).
+          command:
+            - /entrypoint.sh
+            - /usr/local/bin/ttyd
+            - "-W"
+            - "-t"
+            - "titleFixed=Claude Code"
+            - "-p"
+            - "7681"
+            - bash
+            - "-l"
+          cpuRequest: 100m
+          cpuLimit: 500m
+          memoryRequest: 256Mi
+          memoryLimit: 512Mi
+          endpoints:
+            - name: terminal
+              targetPort: 7681
+              exposure: public
+              protocol: https
+              secure: true
+              attributes:
+                type: main
+                cookiesAuthEnabled: true
+                discoverable: false
+                urlRewriteSupported: false

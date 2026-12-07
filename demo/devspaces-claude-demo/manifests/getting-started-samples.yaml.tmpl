@@ -1,6 +1,7 @@
 # Dev Spaces "Create Workspace" sample tile.
-# Variables (explicit envsubst list): DEVSPACES_NS DEVFILE_URL
-# [unverified] label values and ConfigMap data format (JSON array in a data key). Skip with --no-samples-tile.
+# Variables (explicit envsubst list): DEVSPACES_NS DEVFILE_URL CLAUDE_ICON_B64
+# CLAUDE_ICON_B64: base64 of demo/devspaces-claude-demo/assets/claude-logo.png (Claude logo, used with
+# permission), computed by deploy.sh. Skip the tile with --no-samples-tile.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -20,8 +21,8 @@ data:
         "tags": ["Claude Code", "OpenShift AI", "AI coding"],
         "url": "${DEVFILE_URL}",
         "icon": {
-          "base64data": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMiIgaGVpZ2h0PSIzMiI+PGNpcmNsZSBjeD0iMTYiIGN5PSIxNiIgcj0iMTQiIGZpbGw9IiNlZTAwMDAiLz48L3N2Zz4=",
-          "mediatype": "image/svg+xml"
+          "base64data": "${CLAUDE_ICON_B64}",
+          "mediatype": "image/png"
         }
       }
     ]
