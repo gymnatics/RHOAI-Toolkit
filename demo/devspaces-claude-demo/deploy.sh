@@ -39,6 +39,11 @@ COMPONENT="devspaces"
 CREATED_BY="devspaces-claude-demo"
 AUTOMOUNT_SECRET="ai-coding-model-env"
 CA_CONFIGMAP="ai-coding-ingress-ca"
+EDITOR_CONFIGMAP="ai-coding-claude-terminal-editor"
+TERMINAL_EDITOR_ID="rhoai-toolkit/claude-terminal/latest"
+# Claude logo (used with permission) for the sample tile and the terminal editor.
+CLAUDE_ICON_B64=$(base64 < "$SCRIPT_DIR/assets/claude-logo.png" | tr -d '\n')
+export CLAUDE_ICON_B64
 
 ################################################################################
 # Configuration
@@ -62,6 +67,7 @@ DO_INSTALL_DS=false
 DO_DEPLOY_MODEL=false
 DO_WITH_OPENCODE=false
 DO_NO_SAMPLES=false
+DO_TERMINAL_EDITOR=false
 DO_REBUILD=false
 DO_ROTATE=false
 DO_STATUS=false
@@ -93,6 +99,8 @@ Options:
   --with-opencode           Also bake opencode (pinned, sha256-verified) into the workspace image
   --devfile-url URL         Raw URL of devfile.yaml (default: from git origin + current branch)
   --no-samples-tile         Skip the Dev Spaces getting-started sample ConfigMap
+  --terminal-editor         Also register a "Claude Code Terminal" editor (browser terminal, no VS Code)
+                            and print a factory URL that opens the workspace with it
   --rebuild-image           Rebuild the workspace image even if it exists (also after a Dev Spaces upgrade)
   --rotate-tokens           Delete and recreate each user's model token, recopy it (restart workspaces)
   --revoke-user U           Remove one user's token, RoleBinding, automount Secret and pull access
@@ -127,6 +135,7 @@ while [[ $# -gt 0 ]]; do
         --with-opencode) DO_WITH_OPENCODE=true; shift ;;
         --devfile-url) DEVFILE_URL="$2"; shift 2 ;;
         --no-samples-tile) DO_NO_SAMPLES=true; shift ;;
+        --terminal-editor) DO_TERMINAL_EDITOR=true; shift ;;
         --rebuild-image) DO_REBUILD=true; shift ;;
         --rotate-tokens) DO_ROTATE=true; shift ;;
         --revoke-user) REVOKE_USER="$2"; shift 2 ;;
@@ -143,6 +152,7 @@ done
 
 case "$ENDPOINT" in route|internal) ;; *) print_error "--endpoint must be route or internal"; exit 1 ;; esac
 export TOOL_CALL_PARSER REASONING_PARSER MODEL_ENABLE_THINKING
+WORKSPACE_IMAGE_REF="image-registry.openshift-image-registry.svc:5000/${NAMESPACE}/claude-code-workspace:stable"
 
 # Where the model lives: the reused ISVC's namespace, or the build namespace for the dedicated model.
 if [ -n "$MODEL_ISVC" ]; then
@@ -334,7 +344,7 @@ render_all() {
     UDI_IMAGE="registry.redhat.io/devspaces/udi-rhel9:${ds_ver}" WITH_OPENCODE="$DO_WITH_OPENCODE"
     export UDI_IMAGE WITH_OPENCODE
     ca_envsubst_file "$MANIFESTS_DIR/buildconfig.yaml.tmpl" \
-        '${NAMESPACE} ${UDI_IMAGE} ${CLAUDE_CODE_VERSION} ${CLAUDE_CODE_NPM_INTEGRITY} ${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY} ${WITH_OPENCODE} ${OPENCODE_VERSION} ${OPENCODE_SHA256}' \
+        '${NAMESPACE} ${UDI_IMAGE} ${CLAUDE_CODE_VERSION} ${CLAUDE_CODE_NPM_INTEGRITY} ${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY} ${WITH_OPENCODE} ${OPENCODE_VERSION} ${OPENCODE_SHA256} ${TTYD_VERSION} ${TTYD_SHA256}' \
         > "$dir/buildconfig.yaml"
     NAMESPACE="$NAMESPACE" MODEL_NAME="$MODEL_NAME" ROLE_NAME="ai-coding-client-${MODEL_NAME}" COMPONENT="model" \
         ca_envsubst_file "$CA_MANIFESTS/model-client-role.yaml.tmpl" '${NAMESPACE} ${MODEL_NAME} ${ROLE_NAME} ${COMPONENT}' > "$dir/model-client-role.yaml"
@@ -349,7 +359,11 @@ render_all() {
     done
     if [ "$DO_NO_SAMPLES" = false ]; then
         DEVSPACES_NS="${DEVSPACES_NS:-openshift-devspaces}" DEVFILE_URL="$DEVFILE_URL" \
-            ca_envsubst_file "$MANIFESTS_DIR/getting-started-samples.yaml.tmpl" '${DEVSPACES_NS} ${DEVFILE_URL}' > "$dir/getting-started-samples.yaml"
+            ca_envsubst_file "$MANIFESTS_DIR/getting-started-samples.yaml.tmpl" '${DEVSPACES_NS} ${DEVFILE_URL} ${CLAUDE_ICON_B64}' > "$dir/getting-started-samples.yaml"
+    fi
+    if [ "$DO_TERMINAL_EDITOR" = true ]; then
+        DEVSPACES_NS="${DEVSPACES_NS:-openshift-devspaces}" WORKSPACE_IMAGE="$WORKSPACE_IMAGE_REF" \
+            ca_envsubst_file "$MANIFESTS_DIR/editor-claude-terminal.yaml.tmpl" '${DEVSPACES_NS} ${WORKSPACE_IMAGE} ${CLAUDE_ICON_B64}' > "$dir/editor-claude-terminal.yaml"
     fi
     print_success "Rendered to $dir:"
     ls "$dir"
@@ -548,12 +562,19 @@ do_deploy() {
     compute_devfile_url
     if [ "$DO_NO_SAMPLES" = false ]; then
         DEVSPACES_NS="$DEVSPACES_NS" DEVFILE_URL="$DEVFILE_URL" \
-            ca_envsubst_file "$MANIFESTS_DIR/getting-started-samples.yaml.tmpl" '${DEVSPACES_NS} ${DEVFILE_URL}' | oc apply -f - >/dev/null
-        print_success "Samples tile ConfigMap applied in $DEVSPACES_NS ([unverified] labels)"
+            ca_envsubst_file "$MANIFESTS_DIR/getting-started-samples.yaml.tmpl" '${DEVSPACES_NS} ${DEVFILE_URL} ${CLAUDE_ICON_B64}' | oc apply -f - >/dev/null
+        print_success "Samples tile ConfigMap applied in $DEVSPACES_NS"
+    fi
+    local editor_param=""
+    if [ "$DO_TERMINAL_EDITOR" = true ]; then
+        DEVSPACES_NS="$DEVSPACES_NS" WORKSPACE_IMAGE="$WORKSPACE_IMAGE_REF" \
+            ca_envsubst_file "$MANIFESTS_DIR/editor-claude-terminal.yaml.tmpl" '${DEVSPACES_NS} ${WORKSPACE_IMAGE} ${CLAUDE_ICON_B64}' | oc apply -f - >/dev/null
+        print_success "Editor 'Claude Code Terminal' registered in $DEVSPACES_NS (Create Workspace > Choose an Editor)"
+        editor_param="?che-editor=${TERMINAL_EDITOR_ID}"
     fi
     echo
     print_success "Done. Open a workspace:"
-    echo "  Factory URL: ${DEVSPACES_HOST%/}/#${DEVFILE_URL}"
+    echo "  Factory URL: ${DEVSPACES_HOST%/}/#${DEVFILE_URL}${editor_param}"
     echo "  Then run the devfile command 'claude-check', or: claude -p 'say hi'"
 }
 
@@ -578,7 +599,7 @@ build_workspace_image() {
     export NAMESPACE UDI_IMAGE="$udi" WITH_OPENCODE="$DO_WITH_OPENCODE"
     print_step "Applying BuildConfig (UDI base: $udi)..."
     ca_envsubst_file "$MANIFESTS_DIR/buildconfig.yaml.tmpl" \
-        '${NAMESPACE} ${UDI_IMAGE} ${CLAUDE_CODE_VERSION} ${CLAUDE_CODE_NPM_INTEGRITY} ${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY} ${WITH_OPENCODE} ${OPENCODE_VERSION} ${OPENCODE_SHA256}' \
+        '${NAMESPACE} ${UDI_IMAGE} ${CLAUDE_CODE_VERSION} ${CLAUDE_CODE_NPM_INTEGRITY} ${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY} ${WITH_OPENCODE} ${OPENCODE_VERSION} ${OPENCODE_SHA256} ${TTYD_VERSION} ${TTYD_SHA256}' \
         | oc apply -f - >/dev/null
     ctx=$(mktemp -d)
     ca_assemble_context "$ctx" "$SCRIPT_DIR/image/Containerfile" "$ROOT_DIR/demo/lib/coding-agents/bin" "$ROOT_DIR/demo/lib/coding-agents/config"

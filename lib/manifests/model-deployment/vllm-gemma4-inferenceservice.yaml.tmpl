@@ -15,6 +15,10 @@ metadata:
 ${HW_PROFILE_ANNOTATIONS_GEMMA4}
 spec:
   predictor:
+    # Recreate, not RollingUpdate: a single-replica model on a whole GPU cannot surge on a cluster
+    # without a spare GPU, so a RollingUpdate deadlocks on any change (TRK-027).
+    deploymentStrategy:
+      type: Recreate
     automountServiceAccountToken: false
     maxReplicas: 1
     minReplicas: 1

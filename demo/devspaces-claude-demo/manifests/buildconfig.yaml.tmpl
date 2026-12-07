@@ -1,6 +1,6 @@
 # On-cluster binary build of the Dev Spaces workspace image.
 # Variables (explicit envsubst list): NAMESPACE UDI_IMAGE CLAUDE_CODE_VERSION CLAUDE_CODE_NPM_INTEGRITY
-#   CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY WITH_OPENCODE OPENCODE_VERSION OPENCODE_SHA256
+#   CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY WITH_OPENCODE OPENCODE_VERSION OPENCODE_SHA256 TTYD_VERSION TTYD_SHA256
 # `oc start-build --build-arg` is ignored for binary builds, hence buildArgs here.
 apiVersion: image.openshift.io/v1
 kind: ImageStream
@@ -44,6 +44,10 @@ spec:
         value: "${OPENCODE_VERSION}"
       - name: OPENCODE_SHA256
         value: "${OPENCODE_SHA256}"
+      - name: TTYD_VERSION
+        value: "${TTYD_VERSION}"
+      - name: TTYD_SHA256
+        value: "${TTYD_SHA256}"
   output:
     to:
       kind: ImageStreamTag

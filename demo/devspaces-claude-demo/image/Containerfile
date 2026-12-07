@@ -28,9 +28,11 @@ ARG CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY
 ARG WITH_OPENCODE=false
 ARG OPENCODE_VERSION=""
 ARG OPENCODE_SHA256=""
+ARG TTYD_VERSION
+ARG TTYD_SHA256
 USER 0
 WORKDIR /staging
-COPY bin/claude-wrapper.sh config/claude-managed-settings.json config/claude-managed-CLAUDE.md ./
+COPY bin/claude-wrapper.sh config/claude-managed-settings.json config/claude-managed-CLAUDE.md config/claude-code-hint.sh ./
 COPY config/opencode.json config/opencode.jsonc ./opencode-config/
 RUN set -eu \
  && test -n "${CLAUDE_CODE_VERSION}" && test -n "${CLAUDE_CODE_NPM_INTEGRITY}" && test -n "${CLAUDE_CODE_LINUX_X64_NPM_INTEGRITY}" \
@@ -48,6 +50,10 @@ RUN set -eu \
  && ln -s /opt/claude-code/bin/claude /staging/libexec/claude \
  && cd /staging && rm -rf /staging/npm \
  && mkdir -p optional/bin \
+ && test -n "${TTYD_VERSION}" && test -n "${TTYD_SHA256}" \
+ && curl -fL -sS -o /staging/optional/bin/ttyd "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/ttyd.x86_64" \
+ && echo "${TTYD_SHA256}  /staging/optional/bin/ttyd" | sha256sum -c - \
+ && chmod 0755 /staging/optional/bin/ttyd \
  && if [ "${WITH_OPENCODE}" = "true" ]; then \
       test -n "${OPENCODE_VERSION}" && test -n "${OPENCODE_SHA256}" \
       && curl -fL -sS -o /staging/opencode.tar.gz "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
@@ -61,6 +67,7 @@ RUN set -eu \
  && install -m 0644 claude-managed-CLAUDE.md etc/claude-code/CLAUDE.md \
  && install -m 0644 opencode-config/opencode.json opencode-config/opencode.jsonc etc/opencode/ \
  && install -m 0755 claude-wrapper.sh claude-wrapper \
+ && mkdir -p etc/profile.d && install -m 0644 claude-code-hint.sh etc/profile.d/zz-claude-code-hint.sh \
  && HOME=/staging/home DISABLE_AUTOUPDATER=1 /staging/opt/claude-code/bin/claude --version
 
 # ----------------------------------------------------------------------------------------------
@@ -81,6 +88,7 @@ COPY --from=staging --chown=0:0 /staging/claude-wrapper /usr/local/bin/claude
 COPY --from=staging --chown=0:0 /staging/optional/ /usr/local/
 COPY --from=staging --chown=0:0 /staging/etc/claude-code /etc/claude-code
 COPY --from=staging --chown=0:0 /staging/etc/opencode /etc/opencode
+COPY --from=staging --chown=0:0 /staging/etc/profile.d/zz-claude-code-hint.sh /etc/profile.d/zz-claude-code-hint.sh
 
 # No auto-update, no telemetry; opencode: no self-update, no model catalogue download, no free hosted models.
 # TLS verification is never disabled. NODE_EXTRA_CA_CERTS is supplied per user by the

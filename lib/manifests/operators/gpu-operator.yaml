@@ -19,7 +19,10 @@ metadata:
   name: gpu-operator-certified
   namespace: nvidia-gpu-operator
 spec:
-  channel: stable
+  # Pinned (TRK-021): `stable` silently jumps majors on fresh installs. v26.7 is what live RHOAI 3.5.4 /
+  # OCP 4.22 clusters run (all demos verified) and what demo/dra-gpu-demo needs (GPUCluster). OLM never
+  # downgrades, so clusters already on 26.7 via `stable` are unaffected. Re-validate when bumping.
+  channel: v26.7
   installPlanApproval: Automatic
   name: gpu-operator-certified
   source: certified-operators

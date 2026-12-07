@@ -68,6 +68,7 @@ Dev Spaces workspace (UDI + claude)  --Bearer cc-<user> token-->  KServe Inferen
 | `--endpoint route\|internal` | External route (default) or `https://<isvc>-predictor.<ns>.svc.cluster.local:8443/v1` |
 | `--with-opencode` | Also bake in opencode (sha256-verified download) |
 | `--devfile-url`, `--no-samples-tile` | Devfile URL override; skip the sample tile ConfigMap |
+| `--terminal-editor` | Also register a **Claude Code Terminal** Dev Spaces editor (browser terminal via `ttyd`, no VS Code) and print a factory URL with `?che-editor=rhoai-toolkit/claude-terminal/latest`, so the workspace opens straight into a shell with a Claude Code hint. The editor also appears under Create Workspace > Choose an Editor. |
 | `--rebuild-image` | Rebuild the image |
 | `--enable-thinking` | Keep Qwen3 thinking on (default: model started with `--default-chat-template-kwargs={"enable_thinking": false}`, TRK-028) |
 | `--rotate-tokens`, `--revoke-user U` | Token lifecycle |
@@ -153,6 +154,20 @@ Everything is labelled `app.kubernetes.io/part-of=ai-coding-demo`, `app.kubernet
 - Unverified: sample-tile labels and format; raw-devfile factory URL; pre-provisioned user-namespace labels;
   Dev Spaces CA mount path; udi-rhel9 default UID (10001 assumed); whether ISVC auth rejects `x-api-key`.
 - No MaaS path for Claude Code (MaaS does not meter the messages format; RHAI-138241, RHAISTRAT-3884).
+
+## Verified live (2026-12-07, Dev Spaces 3.31): branding and terminal editor
+
+- The sample tile shows the Claude logo (`assets/claude-logo.png`, used with permission), which also
+  confirms the getting-started-samples labels work.
+- `--terminal-editor` lists **Claude Code Terminal** (Claude logo) under Choose an Editor. Editor icons
+  must be raw SVG (`iconMediatype: image/svg+xml`): the dashboard base64-encodes `iconData` itself, so a
+  base64 PNG rendered broken; the PNG is embedded in a small SVG instead.
+- The factory URL with `?che-editor=rhoai-toolkit/claude-terminal/latest` opened a workspace straight
+  into the browser terminal with the Claude Code hint. The editor runs `ttyd` through the UDI
+  `/entrypoint.sh` (otherwise bash prints `id: cannot find name for user ID`). `ttyd` 1.7.7 is pinned and
+  sha256-verified against the release's SHA256SUMS.
+- Approach adapted from a field cluster that registered a custom ttyd "Terminal" editor; this version
+  pins and verifies the binary and embeds the logo instead of hotlinking it.
 
 ## Verified live (2026-12-03, OCP 4.22.22, RHOAI 3.5.4, Dev Spaces 3.31)
 

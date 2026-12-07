@@ -412,28 +412,18 @@ discover_devspaces() {
 # Existing Subscription or CheCluster: reuse, patch nothing. Everything created carries
 #   app.kubernetes.io/managed-by=rhoai-toolkit, rhoai-toolkit.io/created-by=devspaces-claude-demo
 # Afterwards DEVSPACES_* are set (see discover_devspaces).
-# OLM puts every subscription in openshift-operators into shared InstallPlans. If ANY subscription there
-# uses installPlanApproval: Manual (the toolkit pins servicemeshoperator3 to Manual), the Dev Spaces plan
-# also needs approval -- and it may bundle that operator's pending upgrade. Detect it and explain instead
-# of timing out. Set DEVSPACES_APPROVE_INSTALLPLAN=true to approve it after reviewing the bundled CSVs.
+# Shared-InstallPlan approval (TRK-026) is detected by check_pending_installplan in lib/utils/common.sh,
+# which wait_for_operator_ready calls. This waits for the Dev Spaces plan to appear so the problem is
+# reported within seconds instead of after the first wait interval. DEVSPACES_APPROVE_INSTALLPLAN=true
+# (or OLM_APPROVE_SHARED_INSTALLPLAN=true) approves it after the bundled CSVs are printed.
 _devspaces_check_installplan_approval() {
-    local waited=0 plan="" csvs=""
+    local waited=0
+    local approve="${DEVSPACES_APPROVE_INSTALLPLAN:-${OLM_APPROVE_SHARED_INSTALLPLAN:-false}}"
     while [ $waited -lt 120 ]; do
         oc get csv -n openshift-operators 2>/dev/null | grep devspaces | grep -q Succeeded && return 0
-        plan=$(oc get subscription devspaces -n openshift-operators -o jsonpath='{.status.installPlanRef.name}' 2>/dev/null || true)
-        if [ -n "$plan" ] && [ "$(oc get installplan "$plan" -n openshift-operators -o jsonpath='{.spec.approved}' 2>/dev/null)" = "false" ]; then
-            csvs=$(oc get installplan "$plan" -n openshift-operators -o jsonpath='{.spec.clusterServiceVersionNames}' 2>/dev/null)
-            if [ "${DEVSPACES_APPROVE_INSTALLPLAN:-false}" = true ]; then
-                print_warning "Approving InstallPlan $plan (bundles: $csvs)"
-                oc patch installplan "$plan" -n openshift-operators --type merge -p '{"spec":{"approved":true}}' >/dev/null || return 1
-                return 0
-            fi
-            print_error "Dev Spaces InstallPlan $plan needs manual approval (a Manual subscription shares openshift-operators)."
-            print_info "It also installs/upgrades: $csvs"
-            print_info "Review that list (e.g. a Service Mesh upgrade), then either:"
-            print_info "  oc patch installplan $plan -n openshift-operators --type merge -p '{\"spec\":{\"approved\":true}}'"
-            print_info "or re-run with DEVSPACES_APPROVE_INSTALLPLAN=true. Re-run this script afterwards."
-            return 1
+        if [ -n "$(oc get subscription devspaces -n openshift-operators -o jsonpath='{.status.installPlanRef.name}' 2>/dev/null)" ]; then
+            OLM_APPROVE_SHARED_INSTALLPLAN="$approve" check_pending_installplan devspaces openshift-operators
+            return $?
         fi
         sleep 10; waited=$((waited + 10))
     done
