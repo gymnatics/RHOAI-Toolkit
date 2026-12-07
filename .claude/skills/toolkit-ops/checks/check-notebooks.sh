@@ -11,7 +11,9 @@
 #   env drift     : every key in ConfigMap notebook-env must be in the pod env (inject_notebook_env
 #                   updates the ConfigMap but never restarts the pod -> notebooks see stale env)
 #   per notebook  : file present, required env vars set in the pod, Python imports available,
-#                   URL env vars reachable from inside the pod
+#                   URL env vars reachable from inside the pod; MODEL_REGISTRY_URL also gets an
+#                   authenticated GET with the pod's ServiceAccount token (registry-auth: 200 PASS,
+#                   401/403 FAIL = missing RoleBinding, plain http:// = WARN legacy)
 #   --all-workbenches : also run the generic workbench checks on every Notebook CR in the cluster
 #
 # --execute (RUNS NOTEBOOK CODE in the pod: may call models, write to S3/MLflow/EvalHub):
@@ -124,6 +126,38 @@ except Exception as e: print('ERR:'+type(e).__name__)
     esac
 }
 
+check_registry_auth_from_pod() {  # ns wb area url   (read-only GET with the pod's ServiceAccount token)
+    local code
+    if [[ "$4" == http://* ]]; then
+        record "$3" "registry-auth" WARN "MODEL_REGISTRY_URL=$4 is plain http (legacy port 8080); RHOAI 3.5 serves HTTPS 8443 with a Bearer token"             "Re-run the demo deploy.sh (resolve_model_registry_endpoint) then scripts/refresh-notebook-env.sh $1"
+        return 0
+    fi
+    code="$(WX_TIMEOUT=25 wx "$1" "$2" python3 -c "
+import os,ssl,sys,urllib.request
+sa='/var/run/secrets/kubernetes.io/serviceaccount'
+try:
+    auth=open('/var/run/secrets/kubernetes.io/serviceaccount/token').read().strip()
+except Exception as e:
+    print('ERR:'+type(e).__name__); sys.exit(0)
+cas=[os.environ.get('MODEL_REGISTRY_CA',''),'/etc/pki/tls/custom-certs/ca-bundle.crt']+([sa+'/service-ca.crt'] if '.svc' in sys.argv[1] else [])
+ca=next((c for c in cas if c and os.path.exists(c)),None)
+ctx=ssl.create_default_context(cafile=ca)
+req=urllib.request.Request(sys.argv[1].rstrip('/')+'/api/model_registry/v1alpha3/registered_models?pageSize=1',method='GET')
+req.add_header('Authorization','Bearer '+auth)
+try:
+    r=urllib.request.urlopen(req,timeout=10,context=ctx); print(r.status)
+except urllib.error.HTTPError as e: print(e.code)
+except Exception as e:
+    print('ERR:SSL' if 'CERTIFICATE' in str(e).upper() or isinstance(getattr(e,'reason',None),ssl.SSLError) else 'ERR:'+type(e).__name__)
+" "$4")"
+    case "$code" in
+        200) record "$3" "registry-auth" PASS "Model Registry accepts the workbench ServiceAccount token (HTTP 200)" ;;
+        401|403) record "$3" "registry-auth" FAIL "Model Registry returned HTTP $code for the workbench ServiceAccount"             "Missing RoleBinding: re-run the demo deploy.sh (grant_model_registry_access) or dashboard Settings > AI registry settings > Manage permissions > Projects" ;;
+        ERR:SSL) record "$3" "registry-auth" FAIL "TLS verification failed calling $4 from $2"             "Route URL: check /etc/pki/tls/custom-certs/ca-bundle.crt (DSCI trustedCABundle); .svc URL: MODEL_REGISTRY_CA=/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt" ;;
+        *) record "$3" "registry-auth" FAIL "Model Registry auth probe failed from $2 (${code:-no output})" "Check the registry Route/Pod in rhoai-model-registries; a .svc URL is blocked by the operator NetworkPolicy <name>-https-route" ;;
+    esac
+}
+
 spec_rows() {
     grep -vE '^\s*(#|$)' "$SPEC" | awk -F'|' '{for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; print $1"|"$2"|"$3"|"$4"|"$5"|"$6"|"$7}'
 }
@@ -164,6 +198,7 @@ while IFS='|' read -r demo ns wb nbpath envs imports class; do
         [[ "$URLS_DONE" == *" $ns/$wb/$v "* ]] && continue
         URLS_DONE+="$ns/$wb/$v "
         check_url_from_pod "$ns" "$wb" "$area" "$v" "$val"
+        [ "$v" = "MODEL_REGISTRY_URL" ] && check_registry_auth_from_pod "$ns" "$wb" "$area" "$val"
     done
 
     # Python imports

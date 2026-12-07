@@ -264,6 +264,14 @@ env:
 
 **Fix:** Re-run `demo/automl-demo` or `demo/autorag-demo` `deploy.sh -n <ns>` (re-points to `seaweedfs-s3.<ns>.svc:8333` with `pipelines-s3-credentials`); for `pipeline-demo` run `setup_pipeline_server` with storage option 1.
 
+### Pipeline Server: external S3 option prompts for access keys
+
+**Symptom:** `setup_pipeline_server` ("existing external S3" option) asks for an access key and secret key even though the namespace already runs SeaweedFS.
+
+**Cause (fixed 2026-12-07):** auto-detect only read `minio` / `aws-connection` secrets; the SeaweedFS keys live inside `s3.json` in `seaweedfs-s3-config`, so they were never matched. The option also did not set `S3_BACKEND`, so the bucket Job could target the wrong backend.
+
+**Fix:** `get_storage_credentials <ns>` (`lib/functions/storage-backend.sh`) now looks, in order, at `seaweedfs-s3-config` (`s3.json` identity with the Admin action), secrets with `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (preferring `pipelines-s3-credentials`, then `aws-connection-*`), then MinIO keys (`MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`, lowercase `minio_root_*`, `accesskey`/`secretkey`). The manual prompt is only the fallback. `S3_BACKEND` is set from the selected deployment (`seaweedfs` or `minio`). Check the result with `oc get dspa -n <ns> -o jsonpath='{.items[0].status.conditions}'` (`ObjectStoreAvailable` and `Ready` should be `True`).
+
 ---
 
 ## MaaS / Rate Limiting (RHOAI 3.3 Tech Preview)
@@ -1262,6 +1270,47 @@ oc rollout restart deployment/microloan-webapp -n <ns>
 
 **Note:** `/api/explain` reads the last prediction from the Flask session cookie. Calling it without first calling `/api/predict` in the same session returns "No prediction data available. Please run a prediction first." — this is expected, not a bug.
 
+### Model Registry API returns 401/403 or times out from a workbench
+
+**Symptom:** Cell 26 of `predictive-model-development.ipynb` (or any REST call to the Model Registry from a project workbench) fails with HTTP 401/403, an SSL error, or a connection timeout. `check-notebooks.sh` reports `registry-auth` FAIL.
+
+**Cause (RHOAI 3.5):** the registry only serves `https-api` (8443, kube-rbac-proxy). Older toolkit code called `http://model-registry.rhoai-model-registries.svc:8080` with no auth.
+- Timeout: the operator-owned NetworkPolicy `<registry>-https-route` in `rhoai-model-registries` only admits ingress routers and namespaces labelled `opendatahub.io/generated-namespace=true` on 8443, so a normal project namespace cannot reach the Service.
+- 401/403: the workbench ServiceAccount has no permission on the registry.
+- SSL error: the client does not trust the CA of the endpoint.
+
+**Fix (already applied for financial-loan-demo, 2026-12-07):**
+1. Endpoint: `resolve_model_registry_endpoint` (`lib/functions/model-registry.sh`) detects `https-api` vs legacy `http-api` from the Service port names and, for https, uses the operator's HTTPS Route (`https://<route-host>`). `MODEL_REGISTRY_URL`, `MODEL_REGISTRY_NAME`, `MODEL_REGISTRY_NS` and `MODEL_REGISTRY_CA` are written to `notebook-env`. `MODEL_REGISTRY_USE_SERVICE=1` forces the in-cluster `.svc` URL with the service CA; you must then allow ingress to the Service yourself.
+2. Permission: `grant_model_registry_access` creates RoleBinding `<registry>-<project>-sa-access` in `rhoai-model-registries` (Group `system:serviceaccounts:<project>` to Role `registry-user-<registry>`). Equivalent in the dashboard: Settings > AI registry settings > Manage permissions > Projects. The default `<registry>-users` group is deprecated since RHOAI 3.4.
+3. CA: the notebook verifies TLS against `MODEL_REGISTRY_CA` (default `/etc/pki/tls/custom-certs/ca-bundle.crt` for the Route).
+4. Re-run `./demo/financial-loan-demo/deploy.sh -n <ns>`, then `.claude/skills/toolkit-ops/checks/check-notebooks.sh --demo financial-loan-demo`.
+
+Manual check:
+```bash
+oc get rolebinding -n rhoai-model-registries -l rhoai-toolkit/registry-access-for=<ns>
+oc get networkpolicy -n rhoai-model-registries
+```
+
+**Still open:** `pipeline-demo` (`deploy.sh` `REGISTRY_URL`, `pipeline-kfp.py`, `loan-pipeline.yaml`, Elyra `04-register.ipynb`) and the registry calls in `lib/functions/model-catalog.sh` still use the unauthenticated `:8080` URL. See `docs/COMPATIBILITY-TRACKER.md` TRK-029.
+
+---
+
+## Workbench Demo Deploys
+
+### Demo deploy exits 1 after "environment changed, restarting"
+
+**Symptom:** a demo `deploy.sh` (lmeval, pipeline, maas-ratelimit, financial-loan) prints "environment changed, restarting", then "pod not running -- skipping git clone", and exits 1, even though the workbench comes back Ready or the clone already exists.
+
+**Cause (fixed 2026-12-07):** the restart did not wait for the new pod, `wait_for_workbench` could pick up the terminating pod, and a failed or skipped clone aborted `ensure_workbench`. Tokens/keys were also re-minted on every run, which changed the env and restarted the workbench each time.
+
+**Fix (already applied):**
+- The restart waits for the new pod to be Ready (new uid, no `deletionTimestamp`). Variables: `NOTEBOOK_ENV_RESTART_TIMEOUT` (default 300s), `NOTEBOOK_ENV_RESTART_POLL` (default 10s). `attach_secret_to_notebooks` waits quietly up to 60s.
+- `wait_for_workbench` ignores terminating pods. `clone_repo_in_workbench` waits up to `CLONE_WAIT_TIMEOUT` (default 180s). `clone_if_missing` returns 0 when the pod is not running (only a failed clone returns 1). `ensure_workbench` no longer aborts on a clone failure.
+- No restart on repeat runs: the EvalHub token in `notebook-env` is reused when its JWT matches the ServiceAccount name+uid and has more than `EVALHUB_TOKEN_MIN_REMAINING` seconds left (default 604800 = 7 days); `EVALHUB_TOKEN_ROTATE=1` forces a new one. `demo/maas-ratelimit-demo` reuses Secret `maas-api-keys` when annotations `toolkit.rhoai/maas-subscriptions` match, `toolkit.rhoai/maas-key-expires-at` is more than 24h away and each key still returns 200 on `/v1/models`; `MAAS_KEY_ROTATE=1` forces re-mint.
+- `NOTEBOOK_ENV_NO_RESTART` still skips the restart entirely.
+
+If it still fails, raise `NOTEBOOK_ENV_RESTART_TIMEOUT` / `CLONE_WAIT_TIMEOUT` (slow image pull or GPU scheduling) and check the workbench pod with `oc get pods -n <ns>`.
+
 ---
 
 ## EvalHub (lmeval-demo)
@@ -1501,6 +1550,28 @@ oc patch isvc <name> -n <ns> --type merge -p '{"spec":{"predictor":{"deploymentS
 **Status:** Fixed in current scripts. The codebase now uses `lib/utils/os-compat.sh` for cross-platform support (portable `grep`, `sed`, `awk`, `base64` wrappers).
 
 If you see these errors, you may be running an old version of the scripts.
+
+### PyYAML missing: lightspeed / autorag / model catalog
+
+**Error:** `ModuleNotFoundError: No module named 'yaml'` (Homebrew `python3` ships without PyYAML), or a silently skipped config patch in older checkouts.
+
+**Cause (fixed 2026-12-07):** `lightspeed-demo/deploy.sh`, autorag's `_patch_ogx_config_remove_offline_models` and `model-catalog.sh` remove needed PyYAML on the workstation and did not check for it.
+
+**Fix (already applied):**
+- `demo/lightspeed-demo/deploy.sh` no longer needs PyYAML; it uses `envsubst | oc create --dry-run=client -o json | jq 'del(.spec.mcpServers,.spec.featureGates)' | oc apply`. `jq` is now checked in the prerequisites.
+- `demo/autorag-demo/deploy.sh` fails fast in Step 0 if neither PyYAML nor mikefarah `yq` v4 is available, falls back to `yq`, and shows the interpreter error instead of hiding it.
+- `lib/functions/model-catalog.sh` remove uses the same python/yq fallback (model name passed via env, patch body built with `jq`).
+- Helpers in `lib/utils/os-compat.sh`: `find_python_yaml` tries `$TOOLKIT_PYTHON`, then `python3`, `/usr/bin/python3`, `/usr/libexec/platform-python` (override the list with `TOOLKIT_PYTHON_CANDIDATES`); `have_yq_v4` accepts mikefarah yq v4 only; `require_yaml_tool`.
+
+**Remedy** (pick one):
+```bash
+python3 -m pip install --user pyyaml
+# or a venv
+python3 -m venv ~/.venvs/toolkit && ~/.venvs/toolkit/bin/pip install pyyaml
+export TOOLKIT_PYTHON=~/.venvs/toolkit/bin/python
+# or
+brew install yq
+```
 
 ---
 

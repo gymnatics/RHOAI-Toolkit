@@ -379,3 +379,85 @@ _show_model_registry_summary() {
     echo "  oc adm groups add-users ${registry_name}-users <username>"
     echo ""
 }
+
+################################################################################
+# Endpoint detection and project access (RHOAI 3.5 authenticated HTTPS)
+################################################################################
+
+# Detect the Model Registry endpoint from the Service port names.
+#   https-api -> MODEL_REGISTRY_AUTH=token. URL is the operator's HTTPS Route
+#                (https://<route-host>, CA = workbench trusted bundle) because the
+#                operator NetworkPolicy <name>-https-route only admits ingress
+#                routers and opendatahub.io/generated-namespace=true namespaces on
+#                8443, so a plain project namespace cannot reach the Service.
+#                No Route, or MODEL_REGISTRY_USE_SERVICE=1 -> https://<name>.<ns>.svc:<port>
+#                with the service CA (caller must allow 8443 ingress itself).
+#   http-api  -> http://<name>.<ns>.svc:<port>,  MODEL_REGISTRY_AUTH=none (legacy)
+# Exports MODEL_REGISTRY_NAME / _NS / _URL / _AUTH / _CA. Returns 1 (vars empty) if none.
+# Usage: resolve_model_registry_endpoint [namespace]
+resolve_model_registry_endpoint() {
+    local ns="${1:-rhoai-model-registries}"
+    local name="" ports="" port="" host=""
+    MODEL_REGISTRY_NAME="" MODEL_REGISTRY_NS="" MODEL_REGISTRY_URL="" MODEL_REGISTRY_AUTH="" MODEL_REGISTRY_CA=""
+    export MODEL_REGISTRY_NAME MODEL_REGISTRY_NS MODEL_REGISTRY_URL MODEL_REGISTRY_AUTH MODEL_REGISTRY_CA
+
+    name=$(oc get modelregistries.modelregistry.opendatahub.io -n "$ns" \
+        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    if [ -z "$name" ]; then
+        oc get svc model-registry -n "$ns" >/dev/null 2>&1 && name="model-registry"
+    fi
+    [ -z "$name" ] && return 1
+
+    ports=$(oc get svc "$name" -n "$ns" \
+        -o jsonpath='{range .spec.ports[*]}{.name}={.port}{"\n"}{end}' 2>/dev/null || true)
+    port=$(echo "$ports" | sed -n 's/^https-api=//p' | head -1)
+    if [ -n "$port" ]; then
+        MODEL_REGISTRY_AUTH="token"
+        if [ "${MODEL_REGISTRY_USE_SERVICE:-0}" != "1" ]; then
+            host=$(oc get route -n "$ns" \
+                -o jsonpath="{range .items[?(@.spec.to.name==\"${name}\")]}{.spec.port.targetPort}={.spec.host}{\"\\n\"}{end}" 2>/dev/null \
+                | sed -n 's/^https-api=//p' | head -1 || true)
+        fi
+        if [ -n "$host" ]; then
+            MODEL_REGISTRY_URL="https://${host}"
+            MODEL_REGISTRY_CA="/etc/pki/tls/custom-certs/ca-bundle.crt"
+        else
+            MODEL_REGISTRY_URL="https://${name}.${ns}.svc:${port}"
+            MODEL_REGISTRY_CA="/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
+        fi
+    else
+        port=$(echo "$ports" | sed -n 's/^http-api=//p' | head -1)
+        [ -z "$port" ] && return 1
+        MODEL_REGISTRY_URL="http://${name}.${ns}.svc:${port}"
+        MODEL_REGISTRY_AUTH="none"
+    fi
+    MODEL_REGISTRY_NAME="$name"
+    MODEL_REGISTRY_NS="$ns"
+    export MODEL_REGISTRY_NAME MODEL_REGISTRY_NS MODEL_REGISTRY_URL MODEL_REGISTRY_AUTH MODEL_REGISTRY_CA
+    return 0
+}
+
+# Grant all ServiceAccounts of a project access to a registry instance via a
+# RoleBinding to the operator-created Role (registry-user-<name>).
+# Usage: grant_model_registry_access <project-ns> [registry-name] [registry-ns]
+grant_model_registry_access() {
+    local project="${1:?project namespace required}"
+    local rname="${2:-${MODEL_REGISTRY_NAME:-model-registry}}"
+    local rns="${3:-${MODEL_REGISTRY_NS:-rhoai-model-registries}}"
+    local role=""
+    # Pipeline ends with || true so a missing role does not trip set -e / pipefail.
+    role=$(oc get role -n "$rns" -o name 2>/dev/null \
+        | sed 's#.*/##' | grep -E "^registry-users?-${rname}\$" | head -1 || true)
+    if [ -z "$role" ]; then
+        echo -e "${YELLOW:-}⚠ No registry-user Role found for '${rname}' in ${rns}.${NC:-}"
+        echo "  Grant access in the dashboard: Settings -> Model resources and operations ->"
+        echo "  AI registry settings -> Manage permissions -> Projects -> add '${project}'."
+        return 1
+    fi
+    ROLEBINDING_NAME="${rname}-${project}-sa-access" \
+    REGISTRY_NS="$rns" REGISTRY_ROLE="$role" PROJECT_NS="$project" \
+    envsubst '${ROLEBINDING_NAME} ${REGISTRY_NS} ${REGISTRY_ROLE} ${PROJECT_NS}' \
+        < "$_MODEL_REGISTRY_LIB_DIR/lib/manifests/model-registry/registry-project-access-rolebinding.yaml.tmpl" \
+        | oc apply -f - >/dev/null || return 1
+    echo -e "${GREEN:-}✓ ServiceAccounts of '${project}' can use registry '${rname}' (Role ${role})${NC:-}"
+}

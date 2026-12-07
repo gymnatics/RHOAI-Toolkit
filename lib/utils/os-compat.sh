@@ -357,6 +357,46 @@ parse_cpu() {
 }
 
 ################################################################################
+# YAML tooling helpers
+################################################################################
+
+# find_python_yaml: Echo the first python interpreter that can import PyYAML.
+# Candidates: $TOOLKIT_PYTHON (if set), then $TOOLKIT_PYTHON_CANDIDATES
+# (default: python3 /usr/bin/python3 /usr/libexec/platform-python).
+# Returns 1 if none found.
+find_python_yaml() {
+    local p
+    for p in ${TOOLKIT_PYTHON:-} ${TOOLKIT_PYTHON_CANDIDATES:-python3 /usr/bin/python3 /usr/libexec/platform-python}; do
+        if "$p" -c 'import yaml' 2>/dev/null; then
+            echo "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# have_yq_v4: True if the yq on PATH is mikefarah yq v4
+have_yq_v4() {
+    yq --version 2>/dev/null | grep -q mikefarah
+}
+
+# require_yaml_tool: Succeed if PyYAML or yq v4 is available, else print remedies
+# Usage: require_yaml_tool "<purpose>"
+require_yaml_tool() {
+    if find_python_yaml >/dev/null || have_yq_v4; then
+        return 0
+    fi
+    {
+        echo "$1 needs PyYAML or yq v4 (neither found)."
+        echo "  Fix one of:"
+        echo "    python3 -m pip install --user pyyaml"
+        echo "    python3 -m venv ~/.venvs/toolkit && ~/.venvs/toolkit/bin/pip install pyyaml && export TOOLKIT_PYTHON=~/.venvs/toolkit/bin/python"
+        echo "    brew install yq"
+    } >&2
+    return 1
+}
+
+################################################################################
 # Export functions for use in other scripts
 ################################################################################
 
@@ -379,6 +419,9 @@ export -f check_required_tools
 export -f calc_half
 export -f parse_memory_gi
 export -f parse_cpu
+export -f find_python_yaml
+export -f have_yq_v4
+export -f require_yaml_tool
 
 # Print OS info on first load (can be disabled by setting QUIET=1)
 if [ -z "$QUIET" ] && [ -z "$OS_COMPAT_LOADED" ]; then

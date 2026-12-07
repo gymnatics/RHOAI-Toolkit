@@ -41,6 +41,21 @@ Confirm it worked from the web app logs:
 
 `/api/explain` reads the last prediction from the Flask session cookie, so call `/api/predict` first in the same session — otherwise it returns "No prediction data available. Please run a prediction first." (expected, not a bug).
 
+## Model Registry (optional)
+
+If a Model Registry exists, `deploy.sh` wires it into the workbench so cell 26 of `notebooks/predictive-model-development.ipynb` can register the trained classifier (`loan-approval-classifier` version + artifact).
+
+- **Detection:** `resolve_model_registry_endpoint` (`lib/functions/model-registry.sh`) reads the Service port names: `https-api` (RHOAI 3.5, 8443, kube-rbac-proxy) or legacy `http-api`.
+- **Route:** for https it uses the operator's HTTPS Route (`https://<route-host>`) with CA `/etc/pki/tls/custom-certs/ca-bundle.crt`. The operator-owned NetworkPolicy `<registry>-https-route` in `rhoai-model-registries` only admits ingress routers and namespaces labelled `opendatahub.io/generated-namespace=true` on 8443, so a normal project namespace cannot reach the Service (connections time out). `MODEL_REGISTRY_USE_SERVICE=1` forces the in-cluster `.svc` URL with the service CA; you must then allow ingress yourself.
+- **Access:** `grant_model_registry_access` creates RoleBinding `<registry>-<project>-sa-access` in `rhoai-model-registries` (template `lib/manifests/model-registry/registry-project-access-rolebinding.yaml.tmpl`), binding Group `system:serviceaccounts:<project>` to the operator Role `registry-user-<registry>`.
+- **Notebook env:** `notebook-env` gets `MODEL_REGISTRY_URL`, `MODEL_REGISTRY_NAME`, `MODEL_REGISTRY_NS`, `MODEL_REGISTRY_CA`. When no registry exists these keys are removed and cell 26 skips.
+- **No pip or egress:** the cell uses the REST API with the ServiceAccount token as Bearer (the `model_registry` SDK is not in the workbench image). It prints hints on 401/403 (RoleBinding) and SSL errors (CA).
+- **Dashboard alternative:** Settings > AI registry settings > Manage permissions > Projects, add the project. The default `<registry>-users` group is deprecated since RHOAI 3.4.
+- **Cleanup:** `./deploy.sh --delete` removes the RoleBinding by label `rhoai-toolkit/registry-access-for=<ns>`.
+- **Verify:** `.claude/skills/toolkit-ops/checks/check-notebooks.sh --demo financial-loan-demo` (`registry-auth`: 200 PASS, 401/403 FAIL missing RoleBinding, SSL FAIL CA, plain http WARN legacy).
+
+Non-interactive runs: `deploy.sh` no longer exits 1 when stdin is not a terminal and the Kaggle dataset is missing; EOF at the Kaggle token prompt is treated as "skip".
+
 ## Architecture
 
 ```

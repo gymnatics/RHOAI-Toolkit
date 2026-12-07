@@ -187,7 +187,7 @@ setup_pipeline_server() {
         # silently produces an invalid host and empty credentials instead of an
         # error, and the DSPA just sits at Ready=False with no clear reason).
         echo ""
-        local minio_ns="" minio_svc=""
+        local minio_ns="" minio_svc="" sel_dep=""
 
         if [ "${#detect_ns[@]}" -gt 0 ]; then
             echo -e "${CYAN}Select which S3 storage to use:${NC}"
@@ -207,6 +207,7 @@ setup_pipeline_server() {
         if [[ "$s3_choice" =~ ^[0-9]+$ ]] && [ "$s3_choice" -ge 1 ] && [ "$s3_choice" -le "${#detect_ns[@]}" ]; then
             minio_ns="${detect_ns[$((s3_choice-1))]}"
             minio_svc="${detect_svc[$((s3_choice-1))]}"
+            sel_dep="${detect_dep[$((s3_choice-1))]}"
             s3_port="${detect_port[$((s3_choice-1))]}"
             s3_host="${minio_svc}.${minio_ns}.svc.cluster.local"
             print_success "Using $s3_host:$s3_port"
@@ -223,21 +224,13 @@ setup_pipeline_server() {
         read -p "  Pipeline bucket name [$s3_bucket]: " input_bucket
         s3_bucket="${input_bucket:-$s3_bucket}"
 
-        # Auto-detect credentials from a secret in the same namespace. Checks
-        # several common key-naming conventions (AWS_*, lowercase accesskey/
-        # secretkey, and MinIO's own minio_root_user/minio_root_password).
-        if [ -n "$minio_ns" ]; then
-            local detected_secret=$(oc get secret -n "$minio_ns" --no-headers 2>/dev/null | grep -E "minio|aws-connection" | awk '{print $1}' | head -1)
-            if [ -n "$detected_secret" ]; then
-                for key_pair in "AWS_ACCESS_KEY_ID:AWS_SECRET_ACCESS_KEY" "accesskey:secretkey" "minio_root_user:minio_root_password"; do
-                    local ak_field="${key_pair%%:*}" sk_field="${key_pair##*:}"
-                    s3_access_key=$(oc get secret "$detected_secret" -n "$minio_ns" -o jsonpath="{.data.${ak_field}}" 2>/dev/null | base64 -d 2>/dev/null)
-                    s3_secret_key=$(oc get secret "$detected_secret" -n "$minio_ns" -o jsonpath="{.data.${sk_field}}" 2>/dev/null | base64 -d 2>/dev/null)
-                    [ -n "$s3_access_key" ] && [ -n "$s3_secret_key" ] && break
-                done
-                if [ -n "$s3_access_key" ] && [ -n "$s3_secret_key" ]; then
-                    print_success "Auto-detected credentials from secret '$detected_secret' in $minio_ns"
-                fi
+        # Auto-detect credentials from secrets in the same namespace (SeaweedFS
+        # s3.json, AWS_* data connections, MinIO root credentials).
+        if [ -n "$minio_ns" ] && type get_storage_credentials &>/dev/null; then
+            if get_storage_credentials "$minio_ns"; then
+                s3_access_key="$S3_ACCESS_KEY"
+                s3_secret_key="$S3_SECRET_KEY"
+                print_success "Auto-detected credentials from secret '$STORAGE_CREDENTIALS_SOURCE' in $minio_ns"
             fi
         fi
 
@@ -260,7 +253,12 @@ setup_pipeline_server() {
                 export S3_ACCESS_KEY="$s3_access_key"
                 export S3_SECRET_KEY="$s3_secret_key"
                 export S3_ENDPOINT="$s3_ep"
-                export S3_BACKEND="${S3_BACKEND:-minio}"
+                case "$sel_dep" in
+                    *seaweedfs*) S3_BACKEND=seaweedfs ;;
+                    *minio*)     S3_BACKEND=minio ;;
+                    *)           S3_BACKEND="${S3_BACKEND:-minio}" ;;
+                esac
+                export S3_BACKEND
                 if create_storage_bucket "$minio_ns" "$s3_bucket" 2>/dev/null; then
                     _bucket_ok=true
                 fi

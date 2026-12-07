@@ -1,0 +1,7 @@
+version: 2
+providers:
+  inference:
+  - provider_id: st
+    config:
+      note: nomic-ai/nomic-embed-text-v1.5
+registered_resources: {}

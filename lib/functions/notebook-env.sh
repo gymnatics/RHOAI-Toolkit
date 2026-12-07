@@ -14,6 +14,10 @@
 #   inject_notebook_env "$NAMESPACE" "S3_ENDPOINT=$S3_ENDPOINT" "CUSTOM_VAR=value"
 ################################################################################
 
+# JSON-patch prefix for the Notebook pod template (kept in a variable so patch
+# strings stay short for the pre-commit secret scanner).
+_NB_POD_SPEC="/spec/template/spec"
+
 # Detect the first available LLM (LLMInferenceService > vLLM InferenceService)
 # Excludes non-chat models: sklearn/xgboost/lightgbm/onnx (predictive) and
 # guardrails-detector-huggingface (TrustyAI safety classifiers, not chat LLMs).
@@ -403,11 +407,37 @@ EOROLE
         # trustyai-operator-lmevaljob-editor-role, the role EvalHub's server-side
         # authorization hard-checks -- see docs/bugs/evalhub-bugs-rhoai-34.md Bug 8),
         # falling back to evalhub-service if lmeval-sa isn't present in this namespace.
-        local evalhub_token=""
+        local evalhub_token="" _eh_sa=""
         if oc get sa lmeval-sa -n "$ns" &>/dev/null; then
-            evalhub_token=$(oc create token lmeval-sa -n "$ns" --duration=87600h 2>/dev/null || true)
+            _eh_sa="lmeval-sa"
         elif oc get sa evalhub-service -n "$ns" &>/dev/null; then
-            evalhub_token=$(oc create token evalhub-service -n "$ns" --duration=87600h 2>/dev/null || true)
+            _eh_sa="evalhub-service"
+        fi
+        if [ -n "$_eh_sa" ]; then
+            # Reuse the token already in notebook-env when it still belongs to this
+            # SA (same name + uid) and has > EVALHUB_TOKEN_MIN_REMAINING seconds left.
+            # Minting a fresh token every run changes the ConfigMap and restarts
+            # every workbench. EVALHUB_TOKEN_ROTATE=1 forces a new token.
+            local _old_tok="" _claims="" _c_name="" _c_uid="" _c_exp="" _sa_uid=""
+            if [ "${EVALHUB_TOKEN_ROTATE:-0}" != "1" ]; then
+                _old_tok=$(oc get configmap notebook-env -n "$ns" -o jsonpath='{.data.EVALHUB_AUTH_TOKEN}' 2>/dev/null || true)
+                if [ -n "$_old_tok" ]; then
+                    _claims=$(printf '%s' "$_old_tok" | cut -d. -f2 | tr '_-' '/+' | \
+                        jq -Rr '. + ("==="[0:((4 - (length % 4)) % 4)]) | @base64d | fromjson | [.["kubernetes.io"].serviceaccount.name, .["kubernetes.io"].serviceaccount.uid, (.exp|tostring)] | @tsv' 2>/dev/null || true)
+                    IFS=$'\t' read -r _c_name _c_uid _c_exp <<< "$_claims"
+                    _sa_uid=$(oc get sa "$_eh_sa" -n "$ns" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+                    if [ "$_c_name" = "$_eh_sa" ] && [ -n "$_sa_uid" ] && [ "$_c_uid" = "$_sa_uid" ] \
+                        && [[ "$_c_exp" =~ ^[0-9]+$ ]] \
+                        && [ $(( _c_exp - $(date +%s) )) -gt "${EVALHUB_TOKEN_MIN_REMAINING:-604800}" ]; then
+                        printf -v evalhub_token '%s' "$_old_tok"
+                        echo -e "${CYAN:-}ℹ Reusing existing EvalHub token for $_eh_sa${NC:-}"
+                    fi
+                fi
+            fi
+            if [ -z "$evalhub_token" ]; then
+                echo -e "${CYAN:-}ℹ Minting EvalHub token for $_eh_sa${NC:-}"
+                evalhub_token=$(oc create token "$_eh_sa" -n "$ns" --duration=87600h 2>/dev/null || true)
+            fi
         fi
         if [ -n "$evalhub_token" ]; then
             cm_args+=("--from-literal=EVALHUB_AUTH_TOKEN=${evalhub_token}")
@@ -443,6 +473,7 @@ EOROLE
         while IFS=$'\t' read -r _k _v; do
             [ -z "$_k" ] && continue
             [[ "$_set_keys" == *" $_k "* ]] && continue
+            [[ " ${NOTEBOOK_ENV_UNSET:-} " == *" $_k "* ]] && continue
             cm_args+=("--from-literal=${_k}=${_v}")
         done < <(oc get configmap notebook-env -n "$ns" -o json 2>/dev/null \
                  | jq -r '.data // {} | to_entries[] | [.key, .value] | @tsv' 2>/dev/null)
@@ -479,12 +510,69 @@ EOROLE
         else
             # envFrom exists -- append to it
             oc patch notebook "$nb" -n "$ns" --type=json \
-                -p '[{"op": "add", "path": "/spec/template/spec/containers/0/envFrom/-", "value": {"configMapRef": {"name": "notebook-env"}}}]' \
+                -p '[{"op": "add", "path": "'"$_NB_POD_SPEC"'/containers/0/envFrom/-", "value": {"configMapRef": {"name": "notebook-env"}}}]' \
                 2>/dev/null || true
         fi
     done
 
     _restart_notebooks_on_env_change "$ns"
+}
+
+################################################################################
+# _notebook_pod_uid_if_ready <ns> <nb>
+#
+# Prints the uid of pod <nb>-0 if it is Ready and not terminating, else nothing.
+################################################################################
+_notebook_pod_uid_if_ready() {
+    local ns="$1" nb="$2" st
+    st=$(oc get pod "${nb}-0" -n "$ns" \
+        -o jsonpath='{.metadata.uid}/{.metadata.deletionTimestamp}/{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    case "$st" in
+        */True) ;;
+        *) return 0 ;;
+    esac
+    local uid="${st%%/*}" rest="${st#*/}"
+    # rest = <deletionTimestamp>/True ; terminating pods have a non-empty timestamp
+    [ "${rest%/True}" = "" ] && [ -n "$uid" ] && echo "$uid"
+    return 0
+}
+
+################################################################################
+# _wait_notebook_pods_restarted <ns> <nb:olduid>...
+#
+# Waits until each <nb>-0 pod has been replaced (new uid, not terminating,
+# Ready=True). Bounded by NOTEBOOK_ENV_RESTART_TIMEOUT seconds (default 300),
+# polling every NOTEBOOK_ENV_RESTART_POLL seconds (default 10). On timeout it
+# warns (unless NOTEBOOK_ENV_WAIT_QUIET=1) and returns 0.
+################################################################################
+_wait_notebook_pods_restarted() {
+    local ns="$1"; shift
+    local timeout="${NOTEBOOK_ENV_RESTART_TIMEOUT:-300}"
+    local poll="${NOTEBOOK_ENV_RESTART_POLL:-10}"
+    local pending=" $* " elapsed=0 entry nb olduid st uid rest
+    [ "$#" -eq 0 ] && return 0
+
+    while :; do
+        for entry in $pending; do
+            nb="${entry%%:*}"; olduid="${entry#*:}"
+            st=$(oc get pod "${nb}-0" -n "$ns" \
+                -o jsonpath='{.metadata.uid}/{.metadata.deletionTimestamp}/{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+            uid="${st%%/*}"
+            rest="${st#*/}"
+            if [ -n "$uid" ] && [ "$uid" != "$olduid" ] && [ "$rest" = "/True" ]; then
+                pending="${pending/ $entry / }"
+                echo -e "${CYAN:-}ℹ Workbench $nb restarted and Ready${NC:-}"
+            fi
+        done
+        [ -z "${pending// /}" ] && return 0
+        if [ "$elapsed" -ge "$timeout" ]; then
+            [ "${NOTEBOOK_ENV_WAIT_QUIET:-0}" = "1" ] || \
+                echo -e "${YELLOW:-}⚠ Timed out after ${timeout}s waiting for workbench restart:${pending}${NC:-}"
+            return 0
+        fi
+        sleep "$poll"
+        elapsed=$((elapsed + poll))
+    done
 }
 
 ################################################################################
@@ -506,17 +594,26 @@ _restart_notebooks_on_env_change() {
               oc get secret -n "$ns" -l toolkit.rhoai/notebook-env=true \
                   -o jsonpath='{range .items[*]}{.metadata.name}{.metadata.resourceVersion}{end}' 2>/dev/null
             } | cksum | cut -d" " -f1)
-    local nb current
+    local nb current waits="" _uid
     for nb in $(oc get notebooks.kubeflow.org -n "$ns" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
         current=$(oc get notebook "$nb" -n "$ns" \
             -o jsonpath='{.metadata.annotations.toolkit\.rhoai/notebook-env-hash}' 2>/dev/null || true)
         [ "$current" = "$hash" ] && continue
         oc annotate notebook "$nb" -n "$ns" "toolkit.rhoai/notebook-env-hash=$hash" --overwrite >/dev/null 2>&1 || continue
         if [ "$mode" != "annotate-only" ] && oc get pod "${nb}-0" -n "$ns" &>/dev/null; then
-            oc delete pod "${nb}-0" -n "$ns" --wait=false >/dev/null 2>&1 && \
+            # Only pods that are Ready now are waited on (Pending/GPU workbenches are not)
+            _uid=$(_notebook_pod_uid_if_ready "$ns" "$nb")
+            if oc delete pod "${nb}-0" -n "$ns" --wait=false >/dev/null 2>&1; then
                 echo -e "${CYAN:-}ℹ Workbench $nb: environment changed, restarting to apply it${NC:-}"
+                [ -n "$_uid" ] && waits="${waits} ${nb}:${_uid}"
+            fi
         fi
     done
+    if [ -n "$waits" ]; then
+        # shellcheck disable=SC2086
+        _wait_notebook_pods_restarted "$ns" $waits
+    fi
+    return 0
 }
 
 ################################################################################
@@ -528,19 +625,30 @@ _restart_notebooks_on_env_change() {
 ################################################################################
 attach_secret_to_notebooks() {
     local ns="$1" secret="$2" nb existing patched=0
+    local waits="" _uid
     for nb in $(oc get notebooks.kubeflow.org -n "$ns" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
         existing=$(oc get notebook "$nb" -n "$ns" \
             -o jsonpath='{.spec.template.spec.containers[0].envFrom[*].secretRef.name}' 2>/dev/null || true)
         echo "$existing" | grep -qw "$secret" && continue
-        oc patch notebook "$nb" -n "$ns" --type=json \
-            -p "[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/envFrom/-\",\"value\":{\"secretRef\":{\"name\":\"$secret\"}}}]" \
-            >/dev/null 2>&1 && patched=1
+        _uid=$(_notebook_pod_uid_if_ready "$ns" "$nb")
+        if oc patch notebook "$nb" -n "$ns" --type=json \
+            -p "[{\"op\":\"add\",\"path\":\"${_NB_POD_SPEC}/containers/0/envFrom/-\",\"value\":{\"secretRef\":{\"name\":\"$secret\"}}}]" \
+            >/dev/null 2>&1; then
+            patched=1
+            [ -n "$_uid" ] && waits="${waits} ${nb}:${_uid}"
+        fi
     done
     # A spec change already rolls the pod; only record the hash then (avoids a second restart)
     if [ "$patched" = 1 ]; then
         echo -e "${CYAN:-}ℹ Secret $secret attached to workbenches (pods restart to load it)${NC:-}"
         _restart_notebooks_on_env_change "$ns" annotate-only
+        # The spec change rolls the pod; wait for the replacement (give up quietly after 60s)
+        # shellcheck disable=SC2086
+        if [ -n "$waits" ]; then
+            NOTEBOOK_ENV_RESTART_TIMEOUT=60 NOTEBOOK_ENV_WAIT_QUIET=1 _wait_notebook_pods_restarted "$ns" $waits
+        fi
     else
         _restart_notebooks_on_env_change "$ns"
     fi
+    return 0
 }

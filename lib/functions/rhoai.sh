@@ -892,11 +892,12 @@ configure_dsci_observability() {
     export METRICS_SIZE="$metrics_size"
     export TRACE_RATIO="$trace_ratio"
     export TRACE_RETENTION="$trace_retention"
+    local _rc=0
     envsubst '${METRICS_RETENTION} ${METRICS_SIZE} ${TRACE_RATIO} ${TRACE_RETENTION}' \
-        < "$_RHOAI_LIB_DIR/lib/manifests/rhoai/dscinitialization-observability.yaml" | oc apply -f -
+        < "$_RHOAI_LIB_DIR/lib/manifests/rhoai/dscinitialization-observability.yaml" | oc apply -f - || _rc=$?
     unset METRICS_RETENTION METRICS_SIZE TRACE_RATIO TRACE_RETENTION
     
-    if [ $? -eq 0 ]; then
+    if [ "$_rc" -eq 0 ]; then
         print_success "DSCInitialization updated with observability"
         echo ""
         print_info "Metrics will be stored with ${metrics_retention} retention"
@@ -1327,11 +1328,12 @@ deploy_llminferenceservice() {
     export MEMORY_REQUEST="8Gi"
     export CPU_LIMIT="4"
     export CPU_REQUEST="1"
+    local _rc=0
     envsubst '${MODEL_NAME} ${NAMESPACE} ${AUTH_ANNOTATION} ${DISPLAY_NAME} ${MODEL_URI} ${TOOL_PARSER} ${GPU_COUNT} ${MEMORY_LIMIT} ${MEMORY_REQUEST} ${CPU_LIMIT} ${CPU_REQUEST}' \
-        < "$_RHOAI_LIB_DIR/lib/manifests/templates/llminferenceservice.yaml.tmpl" | oc apply -f -
+        < "$_RHOAI_LIB_DIR/lib/manifests/templates/llminferenceservice.yaml.tmpl" | oc apply -f - || _rc=$?
     unset MODEL_NAME NAMESPACE AUTH_ANNOTATION DISPLAY_NAME MODEL_URI TOOL_PARSER GPU_COUNT MEMORY_LIMIT MEMORY_REQUEST CPU_LIMIT CPU_REQUEST
     
-    if [ $? -eq 0 ]; then
+    if [ "$_rc" -eq 0 ]; then
         print_success "LLMInferenceService created"
         echo ""
         print_info "Monitor deployment with:"

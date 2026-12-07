@@ -152,8 +152,9 @@ wait_for_workbench() {
 
     while [ $elapsed -lt $timeout ]; do
         local phase
-        phase=$(oc get pod "$pod_name" -n "$ns" -o jsonpath='{.status.phase}/{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
-        if [ "$phase" = "Running/True" ]; then
+        # Running/True/ = running, Ready, and not terminating (empty deletionTimestamp)
+        phase=$(oc get pod "$pod_name" -n "$ns" -o jsonpath='{.status.phase}/{.status.conditions[?(@.type=="Ready")].status}/{.metadata.deletionTimestamp}' 2>/dev/null || true)
+        if [ "$phase" = "Running/True/" ]; then
             print_success "Workbench $wb_name is running and Ready" 2>/dev/null || true
             return 0
         fi
@@ -174,9 +175,21 @@ clone_repo_in_workbench() {
     local target_dir="${4:-$DEFAULT_REPO_DIR}"
     local pod_name="${wb_name}-0"
 
-    if ! oc get pod "$pod_name" -n "$ns" -o jsonpath='{.status.phase}' 2>/dev/null | grep -q "Running"; then
-        print_warning "Workbench pod $pod_name is not running — skipping git clone" 2>/dev/null || true
-        return 1
+    # Require Running and not terminating. A pod being replaced (e.g. after a
+    # notebook-env restart) still reports Running until it is gone.
+    local pod_state
+    pod_state=$(oc get pod "$pod_name" -n "$ns" -o jsonpath='{.status.phase}/{.metadata.deletionTimestamp}' 2>/dev/null || true)
+    if [ "$pod_state" != "Running/" ]; then
+        if oc get notebook "$wb_name" -n "$ns" &>/dev/null; then
+            print_info "Workbench pod $pod_name not ready for clone (${pod_state:-NotFound}) -- waiting" 2>/dev/null || true
+            wait_for_workbench "$ns" "$wb_name" "${CLONE_WAIT_TIMEOUT:-180}" || {
+                print_warning "Workbench pod $pod_name not Running — skipping git clone" 2>/dev/null || true
+                return 1
+            }
+        else
+            print_warning "Workbench pod $pod_name is not running — skipping git clone" 2>/dev/null || true
+            return 1
+        fi
     fi
 
     local exists
@@ -207,7 +220,8 @@ clone_repo_in_workbench() {
 # wait_for_workbench call ran earlier in the same script. Safe to call even
 # if the workbench doesn't exist yet or is already cloned (no-ops cleanly).
 # Args: $1=namespace $2=workbench_name $3=repo_url(optional) $4=target_dir(optional)
-# Returns: 0 if cloned or already-cloned, 1 if pod isn't Running (not an error)
+# Returns: 0 if cloned, already-cloned, or pod not Running/terminating (not an
+#          error, info message printed); 1 only if the clone itself failed
 clone_if_missing() {
     local ns="$1"
     local wb_name="$2"
@@ -215,15 +229,16 @@ clone_if_missing() {
     local target_dir="${4:-$DEFAULT_REPO_DIR}"
     local pod_name="${wb_name}-0"
 
-    local phase
-    phase=$(oc get pod "$pod_name" -n "$ns" -o jsonpath='{.status.phase}' 2>/dev/null)
-    if [ "$phase" != "Running" ]; then
-        print_info "Workbench $wb_name not Running yet (phase=${phase:-NotFound}) -- skipping clone retry. Re-run this script's deploy, or once it's up run: oc exec ${pod_name} -c ${wb_name} -n ${ns} -- git clone ${repo_url} ${WORKBENCH_HOME}/${target_dir}" 2>/dev/null || true
-        return 1
+    local pod_state
+    pod_state=$(oc get pod "$pod_name" -n "$ns" -o jsonpath='{.status.phase}/{.metadata.deletionTimestamp}' 2>/dev/null || true)
+    if [ "$pod_state" != "Running/" ]; then
+        print_info "Workbench $wb_name not Running yet (state=${pod_state:-NotFound}) -- skipping clone retry. Re-run this script's deploy, or once it's up run: oc exec ${pod_name} -c ${wb_name} -n ${ns} -- git clone ${repo_url} ${WORKBENCH_HOME}/${target_dir}" 2>/dev/null || true
+        return 0
     fi
 
-    clone_repo_in_workbench "$ns" "$wb_name" "$repo_url" "$target_dir"
-    check_repo_freshness "$ns" "$wb_name" "$target_dir"
+    clone_repo_in_workbench "$ns" "$wb_name" "$repo_url" "$target_dir" || return 1
+    check_repo_freshness "$ns" "$wb_name" "$target_dir" || true
+    return 0
 }
 
 # Check if the cloned repo is behind the remote and print a warning.
@@ -289,6 +304,6 @@ ensure_workbench() {
         return 0
     fi
 
-    clone_repo_in_workbench "$ns" "$wb_name"
+    clone_repo_in_workbench "$ns" "$wb_name" || true
     check_repo_freshness "$ns" "$wb_name"
 }

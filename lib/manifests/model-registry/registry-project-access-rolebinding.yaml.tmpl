@@ -1,0 +1,26 @@
+# Grants every ServiceAccount in a project access to a Model Registry instance.
+# Applied with: envsubst '${ROLEBINDING_NAME} ${REGISTRY_NS} ${REGISTRY_ROLE} ${PROJECT_NS}'
+# Variables:
+#   ROLEBINDING_NAME  name of the RoleBinding
+#   REGISTRY_NS       namespace of the registry (rhoai-model-registries)
+#   REGISTRY_ROLE    operator-created Role (registry-user-<instance>)
+#   PROJECT_NS        project whose ServiceAccounts get access
+# Mirrors the dashboard "Manage permissions -> Projects" grant. See the Managing
+# model registries guide (RHOAI 3.5), chapter 5.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ${ROLEBINDING_NAME}
+  namespace: ${REGISTRY_NS}
+  labels:
+    app.kubernetes.io/part-of: model-registry
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit/registry-access-for: ${PROJECT_NS}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ${REGISTRY_ROLE}
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: system:serviceaccounts:${PROJECT_NS}

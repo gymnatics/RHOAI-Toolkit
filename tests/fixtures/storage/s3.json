@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "reader",
+      "credentials": [{"accessKey": "ak-reader", "secretKey": "sk-reader"}],
+      "actions": ["Read"]
+    },
+    {
+      "name": "admin",
+      "credentials": [{"accessKey": "ak-sea", "secretKey": "sk-sea"}],
+      "actions": ["Admin", "Read", "Write"]
+    }
+  ]
+}

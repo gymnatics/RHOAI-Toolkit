@@ -29,6 +29,7 @@ source "$ROOT_DIR/lib/utils/common.sh"
 source "$ROOT_DIR/lib/functions/external-repos.sh"
 source "$ROOT_DIR/lib/functions/notebook-env.sh"
 source "$ROOT_DIR/lib/functions/storage-backend.sh"
+source "$ROOT_DIR/lib/functions/model-registry.sh"
 
 NAMESPACE="financial-loan-demo"
 # Positional namespace still works (./deploy.sh my-ns); a leading flag (e.g. --delete) is not a namespace
@@ -66,6 +67,8 @@ if [ "$DELETE_MODE" = true ]; then
     # Clean up BuildConfig/ImageStream if they were in the workbench namespace
     oc delete bc microloan-webapp -n "$NAMESPACE" --ignore-not-found 2>/dev/null
     oc delete is microloan-webapp -n "$NAMESPACE" --ignore-not-found 2>/dev/null
+    # Registry access RoleBinding lives in the registry namespace (label selector only)
+    oc delete rolebinding -n rhoai-model-registries -l "rhoai-toolkit/registry-access-for=$NAMESPACE" --ignore-not-found 2>/dev/null || true
     print_success "Financial loan demo removed"
     exit 0
 fi
@@ -185,7 +188,7 @@ if [ "$DATA_EXISTS" = false ]; then
     echo "       https://www.kaggle.com/c/home-credit-default-risk/rules"
     echo "    3. Create an API token at: https://www.kaggle.com/settings"
     echo ""
-    read -rp "Enter your Kaggle API token (or press Enter to skip): " KAGGLE_TOKEN
+    read -rp "Enter your Kaggle API token (or press Enter to skip): " KAGGLE_TOKEN || KAGGLE_TOKEN=""  # EOF (non-interactive) = skip
     if [ -n "$KAGGLE_TOKEN" ]; then
         print_step "Downloading dataset from Kaggle..."
         TMPDIR=$(mktemp -d)
@@ -396,16 +399,22 @@ source "$ROOT_DIR/lib/functions/notebook-env.sh"
 # had the new seaweedfs-s3:8333 endpoint while notebook-env still had
 # minio:9000/minio/minio123. Fixed to use the same S3_EP/S3_ACCESS_KEY/
 # S3_SECRET_KEY variables the data-connection Secret above uses.
-# Resolve Model Registry URL for notebooks that register models.
-# Port 8080 is the REST API (no auth); port 8443 is the kube-rbac-proxy
-# endpoint (requires SA auth). Notebooks use requests.get() without auth,
-# so port 8080 is the correct default.
-REGISTRY_NS="rhoai-model-registries"
-REGISTRY_NAME="model-registry"
-if oc get svc "$REGISTRY_NAME" -n "$REGISTRY_NS" &>/dev/null; then
-    MODEL_REGISTRY_URL="http://${REGISTRY_NAME}.${REGISTRY_NS}.svc:8080"
+# Resolve the Model Registry endpoint (resolve_model_registry_endpoint).
+# RHOAI 3.5: https-api (kube-rbac-proxy) needs a ServiceAccount token plus a
+# RoleBinding to the registry-user Role; the notebook uses the registry's HTTPS
+# Route because the operator NetworkPolicy blocks project namespaces from the
+# Service. Legacy http-api (8080) needs no auth.
+NOTEBOOK_ENV_UNSET=""
+if resolve_model_registry_endpoint "rhoai-model-registries"; then
+    if [ "$MODEL_REGISTRY_AUTH" = "token" ]; then
+        grant_model_registry_access "$NAMESPACE" "$MODEL_REGISTRY_NAME" "$MODEL_REGISTRY_NS" \
+            || print_warning "Could not grant Model Registry access; notebook registration may return 403"
+    fi
+    print_info "Model Registry: ${MODEL_REGISTRY_URL} (auth: ${MODEL_REGISTRY_AUTH})"
 else
-    MODEL_REGISTRY_URL=""
+    print_info "No Model Registry found; notebook will skip model registration"
+    # Drop stale registry keys that the notebook-env merge would otherwise keep
+    NOTEBOOK_ENV_UNSET="MODEL_REGISTRY_URL MODEL_REGISTRY_NAME MODEL_REGISTRY_NS MODEL_REGISTRY_CA"
 fi
 
 inject_notebook_env "$NAMESPACE" \
@@ -417,7 +426,10 @@ inject_notebook_env "$NAMESPACE" \
     "HF_MODEL_ID=${HF_MODEL_ID:-RedHatAI/Qwen3-8B-FP8-dynamic}" \
     "FINETUNE_MODEL_ID=Qwen/Qwen3-4B-Instruct-2507" \
     "LLM_URL=${LLM_URL}" \
-    "MODEL_REGISTRY_URL=${MODEL_REGISTRY_URL}"
+    "MODEL_REGISTRY_URL=${MODEL_REGISTRY_URL}" \
+    "MODEL_REGISTRY_NAME=${MODEL_REGISTRY_NAME:-}" \
+    "MODEL_REGISTRY_NS=${MODEL_REGISTRY_NS:-}" \
+    "MODEL_REGISTRY_CA=${MODEL_REGISTRY_CA:-}"
 # NOTE: do NOT also pass SKLEARN_API_URL here -- inject_notebook_env already
 # calls detect_predictive_endpoint internally and adds SKLEARN_MODEL_NAME +
 # SKLEARN_API_URL to the ConfigMap automatically when a predictive model is
