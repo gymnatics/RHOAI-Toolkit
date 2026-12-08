@@ -894,7 +894,31 @@ oc get pods -n redhat-ods-monitoring | grep perses
 # Should show 1/1 Running
 ```
 
-### Observability Dashboard — GPU Metrics Show "No data"
+### Observability Dashboard — GPU Metrics Show "No data" (GPU Operator 26.7.3 / dcgm-exporter 4.9)
+
+**Error:** Observe & Monitor GPU panels are empty and Observe & Monitor > Infrastructure shows "Consumption metrics unavailable. Install a supported GPU operator", even though the GPU Operator is installed and the DCGM exporter targets are `up`.
+
+**Root cause:** NVIDIA GPU Operator 26.7.3 ships dcgm-exporter 4.9.0 (image tag `4.7.0-4.9.0-distroless`), which renamed every DCGM metric and changed units (for example `DCGM_FI_DEV_GPU_UTIL` → `DCGM_FI_DEV_GPU_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED` → `DCGM_FI_DEV_FB_USED_BYTES`). RHOAI 3.5 (collector rules and dashboard) and the toolkit's console DCGM dashboard only query the old names. Tracked as RHAI-139289 (no fix version yet), KCS 7150817, tracker TRK-036.
+
+**Check:**
+```bash
+oc get pods -n nvidia-gpu-operator -l app=nvidia-dcgm-exporter \
+  -o jsonpath='{.items[0].spec.containers[0].image}{"\n"}'   # ...:4.7.0-4.9.0-distroless = affected
+```
+
+**Workaround:** pin the exporter to the GPU Operator 26.7.2 build (all three fields together; the exporter pods restart, workloads don't):
+```bash
+CP=$(oc get clusterpolicy -o jsonpath='{.items[0].metadata.name}')
+oc patch clusterpolicy "$CP" --type merge -p \
+  '{"spec":{"dcgmExporter":{"repository":"nvcr.io/nvidia/k8s","image":"dcgm-exporter","version":"4.6.1-4.8.4-distroless"}}}'
+# Revert once RHOAI ships the fix:
+oc patch clusterpolicy "$CP" --type merge -p '{"spec":{"dcgmExporter":{"repository":null,"image":null,"version":null}}}'
+```
+Disconnected clusters: mirror `nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless` first.
+
+### Observability Dashboard — GPU Metrics Show "No data" (older cause: no DCGM ServiceMonitor)
+
+> Older, different cause. Current GPU Operator releases create the `nvidia-dcgm-exporter` ServiceMonitor themselves (owned by the ClusterPolicy). If it exists and the targets are `up`, see the dcgm-exporter 4.9 entry above instead.
 
 **Error:** The Observe & Monitor > Dashboard shows "No data" for GPU utilization, while CPU and Memory charts work.
 
