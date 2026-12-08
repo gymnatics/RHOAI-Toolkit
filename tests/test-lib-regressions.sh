@@ -106,6 +106,13 @@ case "$1 $2" in
         esac
         [ -f "$S/svc" ] && exit 0; exit 1 ;;
     "get route") cat "$S/routes" 2>/dev/null; exit 0 ;;
+    "get dspa") echo True; exit 0 ;;
+    "get hardwareprofile")
+        [ -f "$S/hwp" ] || exit 1
+        case "$jp" in *resourceVersion*) cat "$S/hwp" ;; esac
+        exit 0 ;;
+    "get llminferenceservice") echo True; exit 0 ;;
+    "get ingresses.config.openshift.io") echo apps.test; exit 0 ;;
     "get role") cat "$S/roles" 2>/dev/null; exit 0 ;;
     "whoami -t") cat "$S/whoami-token" 2>/dev/null || exit 1; exit 0 ;;
     "get sa")
@@ -122,7 +129,7 @@ case "$1 $2" in
         done
         echo "kind: ConfigMap"; exit 0 ;;
     "patch configmap") printf '%s' "$pval" > "$S/patch-body"; exit 0 ;;
-    "apply -f") cat > "$S/applied"; exit "${OC_APPLY_RC:-0}" ;;
+    "apply -f") if [ "$3" = "-" ]; then cat > "$S/applied"; else cp "$3" "$S/applied" 2>/dev/null; fi; grep -q 'kind: HardwareProfile' "$S/applied" 2>/dev/null && echo 888 > "$S/hwp"; exit "${OC_APPLY_RC:-0}" ;;
     "apply -n") cat > /dev/null; exit "${OC_APPLY_RC:-0}" ;;
     "exec "*|"exec"*)
         case "$*" in
@@ -532,6 +539,187 @@ echo tok-abc > "$WORK/state/whoami-token"
 echo 403 > "$WORK/state/curl-code"
 run /bin/bash -c "$CAT_RUN"
 expect "catalog registry: HTTP 403 -> rc 1, registry-user hint" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'registry-user'; echo $?)" "rc=$RC $OUT"
+
+################################################################################
+echo
+echo "== pipeline-demo: DSPA upload + first run =="
+################################################################################
+mkdir -p "$WORK/bin-pipe"
+cat > "$WORK/bin-pipe/curl" <<'EOF'
+#!/bin/bash
+# Stub curl for the DSPA REST API: canned JSON by URL, argv log in api.log
+S="$STUB_STATE"
+printf '%s\n' "$*" >> "$S/api.log"
+method=GET; url=""; prev=""; has_o=0
+for a in "$@"; do
+    case "$prev" in
+        -X) method="$a" ;;
+        -d) printf '%s' "$a" > "$S/run-body.json" ;;
+    esac
+    [ "$a" = "-o" ] && has_o=1
+    prev="$a"; url="$a"
+done
+if [ "$has_o" -eq 1 ]; then printf '200'; exit 0; fi
+case "$method $url" in
+    *healthz*) body='{}' ;;
+    "POST "*/pipelines/upload*) body=$(cat "$S/upload.json") ;;
+    "GET "*/versions*) body=$(cat "$S/versions.json") ;;
+    "GET "*/pipelines\?*) body=$(cat "$S/pipelines.json") ;;
+    "GET "*/runs*) body=$(cat "$S/runs.json") ;;
+    "POST "*/runs) body=$(cat "$S/runcreate.json") ;;
+    *) body='{}' ;;
+esac
+printf '%s\n%s\n' "$body" "200"
+EOF
+chmod +x "$WORK/bin-pipe/curl"
+
+PD_FN="$WORK/pd-fn.sh"
+sed -n '/^pipeline_demo_autostart()/,/^}/p' "$ROOT_DIR/demo/pipeline-demo/deploy.sh" > "$PD_FN"
+expect "extracted pipeline_demo_autostart" "$([ -s "$PD_FN" ]; echo $?)"
+
+# pd_setup <pipelines-json> <runs-json> [s3-access-key] [s3-secret]
+pd_setup() {
+    reset_state
+    echo "dspa.apps.test" > "$WORK/state/routes"
+    echo tok-abc > "$WORK/state/whoami-token"
+    printf '%s' "$1" > "$WORK/state/pipelines.json"
+    printf '%s' "$2" > "$WORK/state/runs.json"
+    echo '{"pipeline_versions":[{"pipeline_version_id":"v-old","created_at":"2026-01-01T00:00:00Z"},{"pipeline_version_id":"v-new","created_at":"2026-02-01T00:00:00Z"}]}' > "$WORK/state/versions.json"
+    echo '{"pipeline_id":"p-new"}' > "$WORK/state/upload.json"
+    echo '{"run_id":"r-1","state":"PENDING"}' > "$WORK/state/runcreate.json"
+    jq -n --arg a "$(printf '%s' "${3:-admin}" | base64 | tr -d '\n')" --arg s "$(printf '%s' "${4:-admin123}" | base64 | tr -d '\n')" \
+        '{items:[{metadata:{name:"pipelines-s3-credentials"},data:{AWS_ACCESS_KEY_ID:$a,AWS_SECRET_ACCESS_KEY:$s}}]}' > "$WORK/state/secrets.json"
+}
+# pd_run [DO_RUN]
+pd_run() {
+    run /bin/bash -c "PATH='$WORK/bin-pipe':\$PATH; source '$ROOT_DIR/lib/utils/colors.sh'; source '$ROOT_DIR/lib/functions/pipeline-server.sh'; source '$PD_FN'; NAMESPACE=t-ns SCRIPT_DIR='$ROOT_DIR/demo/pipeline-demo' S3_EP=http://s3.test:8333 MODEL_REGISTRY_URL=https://reg.test:8443 DO_RUN=${1:-true}; PIPELINE_RESULT=''; pipeline_demo_autostart; rc=\$?; echo \"RESULT=\$PIPELINE_RESULT\"; exit \$rc"
+}
+PD_EXISTING='{"pipelines":[{"pipeline_id":"p-exist","name":"loan-approval-training","display_name":"loan-approval-training"}]}'
+PD_NONE='{"pipelines":[]}'
+
+pd_setup "$PD_EXISTING" '{"runs":[]}'
+pd_run
+expect "pipeline-demo: existing pipeline -> no upload POST" "$([ "$RC" -eq 0 ] && ! grep -q 'pipelines/upload' "$WORK/state/api.log"; echo $?)" "rc=$RC $OUT"
+
+pd_setup "$PD_NONE" '{"runs":[]}'
+pd_run
+expect "pipeline-demo: missing pipeline -> POST upload with uploadfile and name" "$([ "$RC" -eq 0 ] && grep -q 'POST' "$WORK/state/api.log" && grep -q 'pipelines/upload?name=loan-approval-training' "$WORK/state/api.log" && grep -q 'uploadfile=@.*loan-pipeline.yaml' "$WORK/state/api.log"; echo $?)" "rc=$RC $OUT"
+expect "pipeline-demo: run uses the pipeline just uploaded and its newest version" "$(jq -e '.pipeline_version_reference.pipeline_id=="p-new" and .pipeline_version_reference.pipeline_version_id=="v-new"' "$WORK/state/run-body.json" >/dev/null 2>&1; echo $?)" "$(cat "$WORK/state/run-body.json" 2>/dev/null)"
+
+pd_setup "$PD_EXISTING" '{"runs":[{"run_id":"r-old","pipeline_version_reference":{"pipeline_id":"p-exist"}}]}'
+pd_run
+expect "pipeline-demo: existing run -> no POST /runs" "$([ "$RC" -eq 0 ] && [ ! -f "$WORK/state/run-body.json" ] && printf '%s' "$OUT" | grep -q 'already exists'; echo $?)" "rc=$RC $OUT"
+
+pd_setup "$PD_EXISTING" '{"runs":[]}'
+pd_run
+expect "pipeline-demo: run body has version reference, registry_url and s3_endpoint" "$(jq -e '.pipeline_version_reference.pipeline_id=="p-exist" and .runtime_config.parameters.registry_url=="https://reg.test:8443" and .runtime_config.parameters.s3_endpoint=="http://s3.test:8333" and .runtime_config.parameters.model_name=="loan-approval-kfp" and .runtime_config.parameters.s3_bucket=="models"' "$WORK/state/run-body.json" >/dev/null 2>&1; echo $?)" "$(cat "$WORK/state/run-body.json" 2>/dev/null)"
+expect "pipeline-demo: run never logs the bearer token" "$(printf '%s' "$OUT" | grep -q 'tok-abc'; [ $? -ne 0 ]; echo $?)"
+
+pd_setup "$PD_EXISTING" '{"runs":[]}'
+pd_run false
+expect "pipeline-demo: DO_RUN=false -> no POST /runs" "$([ "$RC" -eq 0 ] && [ ! -f "$WORK/state/run-body.json" ] && printf '%s' "$OUT" | grep -q 'run not started'; echo $?)" "rc=$RC $OUT"
+run /bin/bash "$ROOT_DIR/demo/pipeline-demo/deploy.sh" -h
+expect "pipeline-demo deploy.sh: -h documents --no-run and --no-pipeline" "$([ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q -e '--no-run' && printf '%s' "$OUT" | grep -q -e '--no-pipeline'; echo $?)" "rc=$RC $OUT"
+
+pd_setup "$PD_EXISTING" '{"runs":[]}'
+rm -f "$WORK/state/whoami-token"
+pd_run
+expect "pipeline-demo: empty token -> warning, rc 0, no API call" "$([ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'oc whoami -t' && [ ! -f "$WORK/state/api.log" ]; echo $?)" "rc=$RC $OUT"
+
+pd_setup "$PD_EXISTING" '{"runs":[]}' custom-user custom-pass
+pd_run
+expect "pipeline-demo: non-default S3 credentials -> run skipped, no secrets printed" "$([ "$RC" -eq 0 ] && [ ! -f "$WORK/state/run-body.json" ] && printf '%s' "$OUT" | grep -q 'not the demo defaults' && ! printf '%s' "$OUT" | grep -q 'custom-pass'; echo $?)" "rc=$RC $OUT"
+
+################################################################################
+echo
+echo "== deploy-maas-model.sh: hardware profile ensure + annotate =="
+################################################################################
+# idx <pattern>: first line number in the stub log matching a fixed string
+log_idx() { grep -nF -- "$1" "$STUB_LOG" | head -1 | cut -d: -f1; }
+reset_state
+run /bin/bash "$ROOT_DIR/scripts/deploy-maas-model.sh" --model simulator -n hwp-test
+I_ENS=$(log_idx "hardware-profile-default.yaml")
+I_APPLY=$(log_idx "apply -k")
+I_ANN=$(log_idx "annotate llminferenceservice simulator -n hwp-test opendatahub.io/hardware-profile-resource-version=888")
+expect "deploy-maas-model: missing default-profile is created before apply -k" "$([ "$RC" -eq 0 ] && [ -n "$I_ENS" ] && [ -n "$I_APPLY" ] && [ "$I_ENS" -lt "$I_APPLY" ] && grep -q 'name: default-profile' "$WORK/state/applied"; echo $?)" "rc=$RC ens=$I_ENS apply=$I_APPLY $(tail -5 <<<"$OUT")"
+expect "deploy-maas-model: resource-version annotation set after apply -k" "$([ -n "$I_ANN" ] && [ -n "$I_APPLY" ] && [ "$I_ANN" -gt "$I_APPLY" ]; echo $?)" "ann=$I_ANN apply=$I_APPLY"
+
+reset_state
+echo 777 > "$WORK/state/hwp"
+run /bin/bash "$ROOT_DIR/scripts/deploy-maas-model.sh" --model qwen3-8b -n hwp-test
+expect "deploy-maas-model: existing gpu-profile is not re-applied; its RV is annotated" "$([ "$RC" -eq 0 ] && ! grep -q 'hardware-profile-gpu.yaml' "$STUB_LOG" && grep -qF 'annotate llminferenceservice qwen3-8b -n hwp-test opendatahub.io/hardware-profile-resource-version=777' "$STUB_LOG"; echo $?)" "rc=$RC $(tail -5 <<<"$OUT")"
+
+################################################################################
+echo
+echo "== hardware profile guards =="
+################################################################################
+HWP_BAD=$(grep -rnE 'hardware-profile-name:[[:space:]]*"?nvidia-gpu"?[[:space:]]*$' "$ROOT_DIR/lib" "$ROOT_DIR/demo" "$ROOT_DIR/scripts" 2>/dev/null)
+expect "no manifest references the nonexistent hardware profile nvidia-gpu" "$([ -z "$HWP_BAD" ]; echo $?)" "$HWP_BAD"
+
+# Every InferenceService / LLMInferenceService manifest carries hardware-profile-name (or a HW_* placeholder)
+HWP_MISSING=""
+while IFS= read -r f; do
+    case "$f" in
+        */demo/dra-gpu-demo/*|*/demo/lemonade-trustyai-demo/*|*/demo/agentic-platform-demo/deploy/07-guardrails.yaml) continue ;;
+    esac
+    grep -qE 'hardware-profile-name|HW_ANNOTATIONS|HW_PROFILE_ANNOTATIONS' "$f" || HWP_MISSING="$HWP_MISSING ${f#$ROOT_DIR/}"
+done < <(grep -rlE '^kind: (LLM)?InferenceService[[:space:]]*$' "$ROOT_DIR/lib/manifests" "$ROOT_DIR/demo" --include='*.yaml' --include='*.tmpl' --include='*.yml' 2>/dev/null)
+expect "every ISVC/LLMISVC manifest sets hardware-profile-name (or a HW_* placeholder)" "$([ -z "$HWP_MISSING" ]; echo $?)" "missing:$HWP_MISSING"
+
+# CPU models use default-profile, never a GPU profile
+HWP_CPU_BAD=""
+MAAS_MODELS=lib/manifests/maas/models
+for f in demo/autorag-demo/manifests/bge-m3-embedding.yaml \
+         demo/university-safeguard-demo/manifests/hap-detector-inferenceservice.yaml \
+         demo/financial-loan-demo/manifests/predictive-inferenceservice.yaml.tmpl \
+         lib/manifests/guardrails/internal-model-llmisvc.yaml \
+         "$MAAS_MODELS"/simulator/llm/model.yaml \
+         "$MAAS_MODELS"/simulator-disconnected/llm/model.yaml \
+         "$MAAS_MODELS"/qwen3-06b/llm/model.yaml; do
+    grep -q 'hardware-profile-name: default-profile' "$ROOT_DIR/$f" && ! grep -q 'gpu-profile' "$ROOT_DIR/$f" || HWP_CPU_BAD="$HWP_CPU_BAD $f"
+done
+expect "CPU model manifests use default-profile and never gpu-profile" "$([ -z "$HWP_CPU_BAD" ]; echo $?)" "bad:$HWP_CPU_BAD"
+
+# GPU MaaS models use gpu-profile with the scheduling/resources the webhook would add
+HWP_GPU_BAD=""
+for m in qwen3-8b gemma gpt-oss-20b granite-tiny-gpu; do
+    f="$ROOT_DIR/lib/manifests/maas/models/$m/llm/model.yaml"
+    grep -q 'hardware-profile-name: gpu-profile' "$f" && grep -q 'nvidia.com/gpu.present: "true"' "$f" || HWP_GPU_BAD="$HWP_GPU_BAD $m"
+done
+expect "GPU MaaS models use gpu-profile with nodeSelector nvidia.com/gpu.present" "$([ -z "$HWP_GPU_BAD" ]; echo $?)" "bad:$HWP_GPU_BAD"
+
+# Callers that render a ${HW_PROFILE_RV} manifest must list it in the explicit envsubst variable list
+HWP_ENV_BAD=""
+for f in demo/autorag-demo/deploy.sh lib/functions/university-safeguard.sh demo/financial-loan-demo/deploy.sh \
+         lib/functions/rhoai.sh demo/setup-demo-model.sh scripts/deploy-qwen3-4b-with-tools.sh \
+         demo/lib/coding-agents/coding-agents.sh; do
+    grep -qE "'[^']*\\\$\{HW_PROFILE_RV\}[^']*'" "$ROOT_DIR/$f" || HWP_ENV_BAD="$HWP_ENV_BAD $f"
+done
+expect "envsubst variable lists of edited callers include \${HW_PROFILE_RV}" "$([ -z "$HWP_ENV_BAD" ]; echo $?)" "bad:$HWP_ENV_BAD"
+
+# Rendered manifests keep no unsubstituted \${HW_PROFILE_RV}
+HWP_RENDER_BAD=""
+for f in demo/autorag-demo/manifests/bge-m3-embedding.yaml demo/university-safeguard-demo/manifests/hap-detector-inferenceservice.yaml \
+         lib/manifests/guardrails/internal-model-llmisvc.yaml lib/manifests/model-deploy-tools/qwen3-4b-tools-llmisvc.yaml.tmpl; do
+    out=$(NAMESPACE=t-ns HW_PROFILE_RV=42 envsubst '${NAMESPACE} ${HW_PROFILE_RV}' < "$ROOT_DIR/$f")
+    printf '%s' "$out" | grep -q 'hardware-profile-resource-version: "42"' && ! printf '%s' "$out" | grep -qF '${HW_PROFILE_RV}' || HWP_RENDER_BAD="$HWP_RENDER_BAD $f"
+done
+expect "templated models render the resource-version annotation" "$([ -z "$HWP_RENDER_BAD" ]; echo $?)" "bad:$HWP_RENDER_BAD"
+
+# ensure_hardware_profile: skips an existing profile, applies the matching manifest when missing, refuses unknown names
+HWP_SRC="source '$ROOT_DIR/lib/utils/colors.sh'; source '$ROOT_DIR/lib/functions/hardware-profile.sh'"
+reset_state; echo 5 > "$WORK/state/hwp"
+run /bin/bash -c "$HWP_SRC; ensure_hardware_profile default-profile"
+expect "ensure_hardware_profile: existing profile -> rc 0, nothing applied" "$([ "$RC" -eq 0 ] && ! grep -q 'apply' "$STUB_LOG"; echo $?)" "rc=$RC"
+reset_state
+run /bin/bash -c "$HWP_SRC; ensure_hardware_profile gpu-profile"
+expect "ensure_hardware_profile: missing gpu-profile -> hardware-profile-gpu.yaml applied" "$([ "$RC" -eq 0 ] && grep -q 'hardware-profile-gpu.yaml' "$STUB_LOG"; echo $?)" "rc=$RC $OUT"
+reset_state
+run /bin/bash -c "$HWP_SRC; ensure_hardware_profile nvidia-gpu"
+expect "ensure_hardware_profile: unknown profile -> rc 1" "$([ "$RC" -eq 1 ]; echo $?)" "rc=$RC $OUT"
+reset_state; echo 5 > "$WORK/state/hwp"
+run /bin/bash -c "$HWP_SRC; resolve_model_hardware_profile cpu t-ns; echo \"\$HW_PROFILE_NAME \$HW_PROFILE_NS \$HW_PROFILE_RV\""
+expect "resolve_model_hardware_profile cpu -> default-profile coordinates exported" "$(printf '%s' "$OUT" | tail -1 | grep -qx 'default-profile redhat-ods-applications 5'; echo $?)" "rc=$RC $OUT"
 
 ################################################################################
 echo

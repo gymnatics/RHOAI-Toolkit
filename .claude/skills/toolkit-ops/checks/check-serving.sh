@@ -58,10 +58,14 @@ check_kind() {
             record serving "$id" FAIL "Ready=$ready $msg pods=[${pods:-none}]" \
                 "oc describe $kind -n $ns $name; GPU pending -> check-infra gpu-allocatable + hardware profile tolerations"
         fi
-        # dashboard needs all three hardware-profile annotations on deployed models
+        # Toolkit convention: all three hardware-profile annotations on deployed models.
+        # The dashboard keys the display on name + namespace; the resource-version is optional for display
+        # (and adding it later rolls ISVC pods, KServe copies it into the pod template).
         hwp="$(echo "$it" | jq -r '[.metadata.annotations // {} | keys[] | select(startswith("opendatahub.io/hardware-profile-"))] | length')"
-        if [ "$hwp" -gt 0 ] && [ "$hwp" -lt 3 ]; then
-            record serving "$id-hwprofile" WARN "Only $hwp/3 hardware-profile annotations (name, namespace, resource-version)" "Dashboard may not show the profile: scripts/fix-hardware-profile.sh"
+        if [ "$hwp" -eq 0 ]; then
+            record serving "$id-hwprofile" INFO "No hardware profile in dashboard (no opendatahub.io/hardware-profile-* annotations)" "CPU models use default-profile, GPU models gpu-profile: see lib/functions/hardware-profile.sh (ensure_hardware_profile)"
+        elif [ "$hwp" -lt 3 ]; then
+            record serving "$id-hwprofile" WARN "Only $hwp/3 hardware-profile annotations (name, namespace, resource-version)" "Name + namespace are enough for the dashboard to show the profile; the resource-version is optional for display and adding it rolls ISVC pods. Toolkit manifests set all three"
         fi
         if $PROBE && [ "$ready" = "True" ]; then
             local svc port scheme models

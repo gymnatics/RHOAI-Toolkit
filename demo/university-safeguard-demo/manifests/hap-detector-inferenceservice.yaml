@@ -20,6 +20,9 @@ metadata:
     opendatahub.io/dashboard: "true"
   annotations:
     serving.kserve.io/deploymentMode: RawDeployment
+    opendatahub.io/hardware-profile-name: default-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    opendatahub.io/hardware-profile-resource-version: "${HW_PROFILE_RV}"
 spec:
   predictor:
     automountServiceAccountToken: false

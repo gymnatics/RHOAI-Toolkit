@@ -112,6 +112,11 @@ if [ -n "$EXTRA_VLLM_ARGS" ]; then
 fi
 
 # Detect hardware profile for correct dashboard display
+# (the InferenceService templates reference gpu-profile; create it first if it is missing)
+if [ -f "$BASE_DIR/lib/functions/hardware-profile.sh" ]; then
+    source "$BASE_DIR/lib/functions/hardware-profile.sh"
+    ensure_hardware_profile gpu-profile || true
+fi
 HW_PROFILE_NAME="gpu-profile"
 HW_PROFILE_NS="redhat-ods-applications"
 HW_PROFILE_RV=""

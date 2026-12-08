@@ -9,6 +9,10 @@
 # 1. Hardware profiles must be in the SAME NAMESPACE as your models
 # 2. Profiles need specific labels and annotations
 # 3. Remove scheduling constraints that hide profiles when no GPU nodes exist
+#
+# Model manifests reference the cluster-wide profiles in redhat-ods-applications
+# (default-profile for CPU models, gpu-profile for GPU models). To create those if
+# missing, use ensure_hardware_profile from lib/functions/hardware-profile.sh.
 ################################################################################
 
 set -e

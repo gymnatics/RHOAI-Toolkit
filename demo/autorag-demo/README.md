@@ -69,6 +69,9 @@ Full write-up: [docs/bugs/autorag-ogx-3.5-cascade.md](../../docs/bugs/autorag-og
 - **CRD providers/baseConfig strip runtime fields** — use `overrideConfig` + `rh-dev` (toolkit path); do not use `rh` + CRD providers
 - **search-space-preparation fails (nomic offline)** — deploy.sh strips nomic; use remote bge-m3
 
+- **No AutoRAG pipelines in the project** — the DSPA needs `spec.apiServer.managedPipelines: {}` when created from YAML (RHOAI 3.5 Working with AutoRAG ch.3 prerequisites). `manifests/pipeline-server.yaml` sets it, and `deploy.sh` re-applies the DSPA when the field is missing, so re-running fixes existing projects. The DSPA condition `ManagedPipelineValid` stays False ("no explicit pipeline list") even when it works; check the pipeline list for `documents-rag-optimization-pipeline` and `documents-indexing-pipeline`.
+- **RHOAIENG-64768** (AutoML/AutoRAG runs fail with image pull errors; upload updated pipeline definitions) comes from the 3.4 docs. It probably doesn't apply to 3.5: an AutoRAG run from the managed pipelines succeeded on 3.5.1. Needs confirmation (tracker TRK-034).
+
 Without OGX Ready, Milvus / bge-m3 / S3 / DSPA still work for narrated fallback demos.
 
 ## Post-Deploy Manual Setup

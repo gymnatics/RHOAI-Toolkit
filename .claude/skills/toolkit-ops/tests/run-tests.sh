@@ -153,6 +153,8 @@ grep -q 'provider secret label (ipp-managed' "$WORK/maas-external.tsv" && pass=$
 run serving check-serving.sh --probe
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator" PASS
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator-probe" PASS
+expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator-hwprofile" INFO
+expect "$WORK/serving.tsv" serving "llmisvc:maas-models/hwp-partial-hwprofile" WARN
 expect "$WORK/serving.tsv" serving "isvc:maas-models/bge-m3" INFO
 
 run demos check-demos.sh

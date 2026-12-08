@@ -19,6 +19,8 @@ if ! type print_step &>/dev/null; then
     source "$_UNI_LIB_DIR/lib/utils/colors.sh"
 fi
 
+source "$_UNI_LIB_DIR/lib/functions/hardware-profile.sh"
+
 UNI_MANIFESTS_DIR="${UNI_MANIFESTS_DIR:-$_UNI_LIB_DIR/demo/university-safeguard-demo/manifests}"
 
 deploy_hap_detector() {
@@ -27,8 +29,11 @@ deploy_hap_detector() {
     print_step "Deploying HAP detector (granite-guardian-hap-38m) in $namespace..."
 
     export NAMESPACE="$namespace"
+    ensure_hardware_profile default-profile || print_warning "default-profile missing; the HAP detector may be rejected by the admission webhook"
+    export HW_PROFILE_RV
+    HW_PROFILE_RV="$(hardware_profile_rv default-profile)"
     envsubst < "$UNI_MANIFESTS_DIR/hap-detector-servingruntime.yaml" | oc apply -f -
-    envsubst < "$UNI_MANIFESTS_DIR/hap-detector-inferenceservice.yaml" | oc apply -f -
+    envsubst '${NAMESPACE} ${HW_PROFILE_RV}' < "$UNI_MANIFESTS_DIR/hap-detector-inferenceservice.yaml" | oc apply -f -
 
     print_success "HAP detector ServingRuntime + InferenceService applied"
 }

@@ -11,6 +11,13 @@
 #   ./deploy.sh                    # Deploy to pipeline-demo namespace
 #   ./deploy.sh -n my-namespace    # Custom namespace
 #   ./deploy.sh --delete           # Remove deployment
+#   ./deploy.sh --no-run           # Upload the pipeline but do not start a run
+#   ./deploy.sh --no-pipeline      # Do not upload the pipeline or start a run
+#
+# Environment:
+#   PIPELINE_DEMO_UPLOAD=false     # same as --no-pipeline
+#   PIPELINE_DEMO_RUN=false        # same as --no-run
+#   PIPELINE_RAW_DATA_URL=<url>    # training data URL for the run (default: sample-loans.csv on GitHub)
 ################################################################################
 
 set -e
@@ -22,18 +29,27 @@ source "$ROOT_DIR/lib/utils/colors.sh"
 source "$ROOT_DIR/lib/utils/common.sh"
 source "$ROOT_DIR/lib/functions/storage-backend.sh"
 source "$ROOT_DIR/lib/functions/model-registry.sh"
+source "$ROOT_DIR/lib/functions/pipeline-server.sh"
 
 NAMESPACE="pipeline-demo"
 # Positional namespace still works (./deploy.sh my-ns); a leading flag (e.g. --delete) is not a namespace
 [[ -n "${1:-}" && "${1:-}" != -* ]] && NAMESPACE="$1"
 DELETE_MODE=false
+DO_UPLOAD=true
+DO_RUN=true
+[ "${PIPELINE_DEMO_UPLOAD:-true}" = "false" ] && DO_UPLOAD=false
+[ "${PIPELINE_DEMO_RUN:-true}" = "false" ] && DO_RUN=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         -n|--namespace) NAMESPACE="$2"; shift 2 ;;
         --delete) DELETE_MODE=true; shift ;;
+        --no-run) DO_RUN=false; shift ;;
+        --no-pipeline) DO_UPLOAD=false; shift ;;
         -h|--help)
-            echo "Usage: $0 [-n namespace] [--delete]"
+            echo "Usage: $0 [-n namespace] [--delete] [--no-run] [--no-pipeline]"
+            echo "  --no-run       upload the KFP pipeline but do not start a run (PIPELINE_DEMO_RUN=false)"
+            echo "  --no-pipeline  skip pipeline upload and run (PIPELINE_DEMO_UPLOAD=false)"
             exit 0
             ;;
         *) shift ;;
@@ -103,7 +119,7 @@ print_step "KFP pipeline..."
 if command -v python3 &>/dev/null && python3 -c "import kfp" 2>/dev/null; then
     (cd "$SCRIPT_DIR" && env -u MODEL_REGISTRY_URL -u REGISTRY_URL python3 pipeline-kfp.py)
     print_success "Pipeline compiled to loan-pipeline.yaml"
-    print_info "Upload via: RHOAI Dashboard > Pipelines > Import"
+    print_info "Pipeline YAML compiled; it is uploaded to the pipeline server below"
 else
     print_info "KFP SDK not installed locally. Compile inside the workbench:"
     echo "    pip install kfp"
@@ -187,6 +203,63 @@ print_success "notebook-env ConfigMap created (auto-injected into workbenches)"
 # otherwise (already cloned, or still not Running).
 clone_if_missing "$NAMESPACE" "ai-pipelines"
 
+# --- Step 5: Upload the KFP pipeline and start a first run (non-fatal) ---
+PIPELINE_RESULT=""
+PIPELINE_STATUS_CMD=""
+pipeline_demo_autostart() {
+    local pipeline_name="loan-approval-training" pid vid params run_out
+    local raw_url="${PIPELINE_RAW_DATA_URL:-https://raw.githubusercontent.com/gymnatics/RHOAI-Toolkit/main/demo/pipeline-demo/data/sample-loans.csv}"
+
+    if [ -z "$(oc whoami -t 2>/dev/null || true)" ]; then
+        print_warning "oc whoami -t returned no token (certificate kubeconfig?); skipping pipeline upload/run"
+        PIPELINE_RESULT="skipped (no token): upload loan-pipeline.yaml from the dashboard"
+        return 0
+    fi
+
+    print_step "Waiting for the pipeline server API..."
+    wait_for_dspa_ready "$NAMESPACE" || return 1
+
+    print_step "Uploading pipeline ${pipeline_name}..."
+    pid=$(dspa_upload_pipeline "$NAMESPACE" "$SCRIPT_DIR/loan-pipeline.yaml" "$pipeline_name"         "Loan approval: data_prep, train, evaluate, register (RHOAI toolkit pipeline-demo)") || return 1
+    print_success "Pipeline ${pipeline_name} present (id: ${pid})"
+    PIPELINE_RESULT="uploaded as ${pipeline_name}"
+    PIPELINE_STATUS_CMD="oc get pods -n ${NAMESPACE} | grep loan-approval"
+
+    if [ "$DO_RUN" != true ]; then
+        PIPELINE_RESULT="${PIPELINE_RESULT}; run not started (--no-run)"
+        return 0
+    fi
+
+    # The run uses the demo's default object-store credentials; skip when they were customised
+    if ! get_storage_credentials "$NAMESPACE" || [ "${S3_ACCESS_KEY:-}" != "admin" ] || [ "${S3_SECRET_KEY:-}" != "admin123" ]; then
+        print_warning "Object-store credentials are not the demo defaults; not starting a run (register step would fail)"
+        PIPELINE_RESULT="${PIPELINE_RESULT}; run skipped (non-default S3 credentials): start it from the dashboard"
+        return 0
+    fi
+
+    vid=$(dspa_latest_version_id "$NAMESPACE" "$pid") || return 1
+    params=$(jq -n --arg raw "$raw_url" --arg s3 "$S3_EP" --arg reg "${MODEL_REGISTRY_URL:-}" \
+        '{raw_data_path:$raw, model_name:"loan-approval-kfp", model_version:"v1",
+          s3_bucket:"models", s3_endpoint:$s3, registry_url:$reg}') || return 1
+    run_out=$(dspa_ensure_run "$NAMESPACE" "$pid" "$vid" "loan-approval-run-1" "$params") || return 1
+    case "$run_out" in
+        existing*) print_info "A run of ${pipeline_name} already exists (${run_out#existing }); not starting another"
+                   PIPELINE_RESULT="${PIPELINE_RESULT}; run already exists" ;;
+        *)         print_success "Run loan-approval-run-1 started (${run_out})"
+                   PIPELINE_RESULT="${PIPELINE_RESULT}; run loan-approval-run-1 started" ;;
+    esac
+    return 0
+}
+
+if [ "$DO_UPLOAD" = true ]; then
+    pipeline_demo_autostart || {
+        print_warning "Automatic pipeline upload/run did not complete; upload loan-pipeline.yaml from the dashboard (Pipelines > Import pipeline)"
+        PIPELINE_RESULT="not completed: upload loan-pipeline.yaml from the dashboard"
+    }
+else
+    PIPELINE_RESULT="skipped (--no-pipeline): upload loan-pipeline.yaml from the dashboard"
+fi
+
 echo ""
 echo "  Next steps:"
 echo "  1. The 'ai-pipelines' workbench + RHOAI-Toolkit clone are created"
@@ -201,7 +274,10 @@ echo "  KFP SDK pipeline:"
 echo "     pipeline-kfp.py"
 echo "     - data_prep -> train -> evaluate -> register"
 echo "     - Compile: python pipeline-kfp.py"
-echo "     - Upload YAML to RHOAI dashboard Pipelines"
+echo "     - Pipeline: ${PIPELINE_RESULT:-not uploaded}"
+if [ -n "${PIPELINE_STATUS_CMD:-}" ]; then
+    echo "       Status: ${PIPELINE_STATUS_CMD}  (or dashboard > Pipelines > Runs)"
+fi
 if [ -n "${MODEL_REGISTRY_URL:-}" ]; then
     echo "     - KFP run parameter: registry_url=${MODEL_REGISTRY_URL}"
     echo "       (Elyra nodes: add MODEL_REGISTRY_URL=${MODEL_REGISTRY_URL} to the 04-register node environment variables)"

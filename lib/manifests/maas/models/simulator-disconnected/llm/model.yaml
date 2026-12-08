@@ -9,6 +9,9 @@ apiVersion: serving.kserve.io/v1alpha1
 kind: LLMInferenceService
 metadata:
   name: simulator
+  annotations:
+    opendatahub.io/hardware-profile-name: default-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
   # Namespace set by kustomization.yaml `namespace:` transformer (default: llm).
 spec:
   model:

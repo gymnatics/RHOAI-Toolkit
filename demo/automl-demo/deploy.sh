@@ -118,10 +118,19 @@ oc create secret generic pipelines-s3-credentials -n "$NAMESPACE" \
     --dry-run=client -o yaml | oc apply -f - >/dev/null
 _dspa_host=$(oc get datasciencepipelinesapplication pipelines-definition -n "$NAMESPACE" \
     -o jsonpath='{.spec.objectStorage.externalStorage.host}' 2>/dev/null || true)
-if [ -n "$_dspa_host" ] && [ "$_dspa_host" = "$S3_HOST" ]; then
+# An existing DSPA is only left alone when it also has managedPipelines set (older runs of this script did not set it)
+_dspa_mp=no
+if oc get dspa pipelines-definition -n "$NAMESPACE" -o json 2>/dev/null | jq -e '.spec.apiServer.managedPipelines != null' >/dev/null 2>&1; then
+    _dspa_mp=yes
+fi
+if [ -n "$_dspa_host" ] && [ "$_dspa_host" = "$S3_HOST" ] && [ "$_dspa_mp" = yes ]; then
     print_info "Pipeline server already exists in $NAMESPACE (storage: $S3_HOST:$S3_PORT)"
 else
-    [ -n "$_dspa_host" ] && print_warning "Pipeline server points at '$_dspa_host'; re-pointing to $S3_HOST:$S3_PORT"
+    if [ -n "$_dspa_host" ] && [ "$_dspa_host" != "$S3_HOST" ]; then
+        print_warning "Pipeline server points at '$_dspa_host'; re-pointing to $S3_HOST:$S3_PORT"
+    elif [ -n "$_dspa_host" ]; then
+        print_info "Pipeline server exists without managedPipelines; re-applying to enable managed pipelines"
+    fi
     envsubst '${NAMESPACE} ${S3_HOST} ${S3_PORT} ${S3_SCHEME}' < "$SCRIPT_DIR/manifests/pipeline-server.yaml" | oc apply -f -
     print_info "Pipeline server deploying (takes 1-2 minutes)..."
 fi

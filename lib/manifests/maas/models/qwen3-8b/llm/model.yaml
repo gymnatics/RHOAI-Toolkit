@@ -22,6 +22,9 @@ apiVersion: serving.kserve.io/v1alpha1
 kind: LLMInferenceService
 metadata:
   name: qwen3-8b
+  annotations:
+    opendatahub.io/hardware-profile-name: gpu-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
   # Namespace set by kustomization.yaml `namespace:` transformer (default: llm).
 spec:
   model:
@@ -35,6 +38,9 @@ spec:
         - name: maas-default-gateway
           namespace: openshift-ingress
   template:
+    # Same scheduling the gpu-profile webhook would add (so the webhook adds nothing and pods do not roll).
+    nodeSelector:
+      nvidia.com/gpu.present: "true"
     tolerations:
       - key: nvidia.com/gpu
         operator: Exists
@@ -58,6 +64,7 @@ spec:
           - "--tool-call-parser=hermes"
         resources:
           requests:
+            nvidia.com/gpu: "1"  # equals the limit; matches what the gpu-profile webhook would add
             cpu: "2"
             memory: 12Gi
           limits:

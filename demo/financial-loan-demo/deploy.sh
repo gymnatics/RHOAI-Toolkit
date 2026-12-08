@@ -30,6 +30,7 @@ source "$ROOT_DIR/lib/functions/external-repos.sh"
 source "$ROOT_DIR/lib/functions/notebook-env.sh"
 source "$ROOT_DIR/lib/functions/storage-backend.sh"
 source "$ROOT_DIR/lib/functions/model-registry.sh"
+source "$ROOT_DIR/lib/functions/hardware-profile.sh"
 
 NAMESPACE="financial-loan-demo"
 # Positional namespace still works (./deploy.sh my-ns); a leading flag (e.g. --delete) is not a namespace
@@ -117,8 +118,11 @@ deploy_predictive_model() {
         return 0
     fi
     print_step "Deploying predictive model $name (MLServer, s3://models/microloan/model.joblib)..."
+    ensure_hardware_profile default-profile || print_warning "default-profile missing; the model may be rejected by the admission webhook"
     export NAMESPACE SKLEARN_MODEL_NAME="$name" S3_CONNECTION="aws-connection-minio"
-    envsubst '${NAMESPACE} ${SKLEARN_MODEL_NAME} ${S3_CONNECTION}' \
+    export HW_PROFILE_RV
+    HW_PROFILE_RV="$(hardware_profile_rv default-profile)"
+    envsubst '${NAMESPACE} ${SKLEARN_MODEL_NAME} ${S3_CONNECTION} ${HW_PROFILE_RV}' \
         < "$SCRIPT_DIR/manifests/predictive-inferenceservice.yaml.tmpl" | oc apply -f -
     if oc wait --for=condition=Ready "inferenceservice/$name" -n "$NAMESPACE" --timeout=300s >/dev/null 2>&1; then
         local url

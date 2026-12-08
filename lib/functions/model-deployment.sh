@@ -11,6 +11,7 @@
 _MODEL_DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${_MODEL_DEPLOY_DIR}/../utils/os-compat.sh"
 source "${_MODEL_DEPLOY_DIR}/../utils/rhoai-version.sh" 2>/dev/null || true
+source "${_MODEL_DEPLOY_DIR}/hardware-profile.sh"
 
 ################################################################################
 # Helper Functions
@@ -446,18 +447,13 @@ deploy_predictive_model() {
         fi
     fi
 
-    # Fetch hardware profile annotations if available
+    # CPU predictive model: default-profile (cluster-wide, redhat-ods-applications).
+    # A profile from the project namespace (e.g. gpu-small) would add GPU scheduling.
     local hw_annotations=""
-    local profile_name
-    profile_name=$(oc get hardwareprofile -n "$namespace" --no-headers 2>/dev/null \
-        | grep -i -E 'small|cpu|default' | head -1 | awk '{print $1}')
-    if [ -n "$profile_name" ]; then
-        local profile_rv
-        profile_rv=$(oc get hardwareprofile "$profile_name" -n "$namespace" \
-            -o jsonpath='{.metadata.resourceVersion}' 2>/dev/null)
-        hw_annotations="    opendatahub.io/hardware-profile-name: \"$profile_name\"
-    opendatahub.io/hardware-profile-namespace: \"$namespace\"
-    opendatahub.io/hardware-profile-resource-version: \"${profile_rv:-}\""
+    if resolve_model_hardware_profile cpu "$namespace"; then
+        hw_annotations="    opendatahub.io/hardware-profile-name: \"$HW_PROFILE_NAME\"
+    opendatahub.io/hardware-profile-namespace: \"$HW_PROFILE_NS\"
+    opendatahub.io/hardware-profile-resource-version: \"${HW_PROFILE_RV:-}\""
     fi
 
     # Create the InferenceService
@@ -1208,6 +1204,17 @@ deploy_model_interactive() {
                 print_info "Using default resources"
                 ;;
         esac
+    fi
+
+    # Manual/default/custom resources and no profile chosen: default to the cluster gpu-profile
+    # (if it exists) so the model still gets the three hardware-profile annotations.
+    if [ -z "$selected_profile_name" ] && [ "${gpu_limit:-0}" -gt 0 ] 2>/dev/null \
+            && oc get hardwareprofile gpu-profile -n redhat-ods-applications &>/dev/null \
+            && resolve_model_hardware_profile gpu "$target_namespace"; then
+        selected_profile_name="$HW_PROFILE_NAME"
+        selected_profile_namespace="$HW_PROFILE_NS"
+        selected_profile_resource_version="$HW_PROFILE_RV"
+        print_info "Using hardware profile $HW_PROFILE_NAME for annotations (resources set manually)"
     fi
     
     echo ""

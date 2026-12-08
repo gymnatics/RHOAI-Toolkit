@@ -12,6 +12,7 @@
 #   ${MEMORY_REQUEST}   - Memory request (e.g. 8Gi)
 #   ${CPU_LIMIT}        - CPU limit (e.g. '4')
 #   ${CPU_REQUEST}      - CPU request (e.g. '2')
+#   ${HW_PROFILE_RV}    - resourceVersion of HardwareProfile gpu-profile (hardware_profile_rv gpu-profile)
 ---
 apiVersion: serving.kserve.io/v1alpha1
 kind: LLMInferenceService
@@ -25,6 +26,9 @@ metadata:
   annotations:
     security.opendatahub.io/enable-auth: "${AUTH_ANNOTATION}"
     openshift.io/display-name: "${DISPLAY_NAME}"
+    opendatahub.io/hardware-profile-name: gpu-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    opendatahub.io/hardware-profile-resource-version: "${HW_PROFILE_RV}"
 spec:
   replicas: 1
   model:
@@ -35,6 +39,8 @@ spec:
     gateway: {}
     scheduler: {}
   template:
+    nodeSelector:
+      nvidia.com/gpu.present: "true"
     tolerations:
     - key: nvidia.com/gpu
       operator: Exists

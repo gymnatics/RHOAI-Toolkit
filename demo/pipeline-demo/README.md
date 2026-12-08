@@ -7,8 +7,28 @@ End-to-end ML pipeline showing data cleaning, training, evaluation, and model re
 ```bash
 ./deploy.sh                     # Deploy to 'pipeline-demo' namespace
 ./deploy.sh -n my-namespace     # Custom namespace
+./deploy.sh --no-run            # Upload the pipeline, do not start a run
+./deploy.sh --no-pipeline       # Skip the upload and the run
 ./deploy.sh --delete            # Remove
 ```
+
+## Automatic Pipeline Upload and Run
+
+`deploy.sh` waits for the DSPA (Ready and `/apis/v2beta1/healthz`), then uses the DSPA REST API with your `oc whoami -t` token to:
+
+1. Upload `loan-pipeline.yaml` as pipeline `loan-approval-training`.
+2. Create run `loan-approval-run-1`.
+
+Both steps are idempotent: an existing pipeline or run is skipped. The helpers are in `lib/functions/pipeline-server.sh` (`wait_for_dspa_ready`, `dspa_api_url`, `dspa_find_pipeline`, `dspa_upload_pipeline`, `dspa_latest_version_id`, `dspa_ensure_run`).
+
+Run parameters: `raw_data_path` (GitHub raw `sample-loans.csv`; override with `PIPELINE_RAW_DATA_URL`), `model_name=loan-approval-kfp`, `model_version=v1`, `s3_bucket=models`, `s3_endpoint` (in-cluster S3), `registry_url` (the resolved Model Registry Route).
+
+- **Opt-outs:** `--no-run` or `PIPELINE_DEMO_RUN=false` (upload only); `--no-pipeline` or `PIPELINE_DEMO_UPLOAD=false` (skip both).
+- **Egress:** step pods need internet access (PyPI, GitHub raw).
+- **S3 credentials:** the run is skipped when the S3 credentials are not the demo defaults, because the register step uses the default credentials (known follow-up).
+- **No token:** with a certificate kubeconfig there is no token, so the upload and run are skipped with a warning. Upload `loan-pipeline.yaml` in the dashboard instead.
+- **Status:** Dashboard > Develop and train > Pipelines > Runs > `loan-approval-run-1`, or check the step pods: `oc get pods -n pipeline-demo`.
+- **Verified:** live on RHOAI 3.5.4: upload worked, the run started and data-prep succeeded.
 
 ## Pipelines
 

@@ -223,6 +223,28 @@ The dashboard is unavailable for about a minute while the new pod starts on anot
 
 **Quick fix:** `./scripts/fix-hardware-profile.sh` or `./scripts/create-hardware-profile.sh <namespace>`
 
+### Model Shows "No hardware profile" in the Dashboard
+
+**Symptom:** The model is running, but the dashboard shows "No hardware profile" for it. toolkit-ops `check-serving` reports INFO "No hardware profile in dashboard".
+
+**Cause:** The InferenceService/LLMInferenceService has no `opendatahub.io/hardware-profile-name` and `opendatahub.io/hardware-profile-namespace` annotations (`-resource-version` is optional for display). Models deployed by older toolkit versions don't set them.
+
+**Fix:** Redeploy with the current toolkit, or annotate by hand. CPU models use `default-profile`, GPU models use `gpu-profile`. Never give a CPU model `gpu-profile`, because the webhook adds GPU scheduling to it.
+```bash
+oc annotate inferenceservice <name> -n <ns> --overwrite \
+  opendatahub.io/hardware-profile-name=default-profile \
+  opendatahub.io/hardware-profile-namespace=redhat-ods-applications
+```
+(Use `llminferenceservice` for LLMInferenceService.) A CPU model with `default-profile` does not restart. A GPU model with `gpu-profile` restarts once, because the webhook adds the GPU request and nodeSelector to the pod spec. The profile must exist: `lib/functions/hardware-profile.sh` `ensure_hardware_profile` creates it from `lib/manifests/rhoai/hardware-profile-{default,gpu}.yaml`. In Kueue-managed namespaces, profiles with nodeSelector/tolerations are not supported.
+
+### Admission Webhook Denied: `hardware profile "X" not found`
+
+**Symptom:** Creating an InferenceService fails with `admission webhook ... denied the request: hardware profile "nvidia-gpu" not found in namespace redhat-ods-applications`.
+
+**Cause:** The odh-model-controller webhook rejects an annotation that names a profile that doesn't exist. The older `inferenceservice-{oci,s3,pvc}.yaml.tmpl` templates named `nvidia-gpu`, which the toolkit never creates.
+
+**Fix:** Use a profile that exists (`oc get hardwareprofile -n redhat-ods-applications`). The templates now use `gpu-profile`, and `scripts/serve-model.sh` creates it if missing. To create it by hand: `oc apply -f lib/manifests/rhoai/hardware-profile-gpu.yaml`.
+
 ### VLLM_ADDITIONAL_ARGS — "/bin/bash: --: invalid option"
 
 Setting `VLLM_ADDITIONAL_ARGS` via the RHOAI Dashboard UI fails because bash interprets `--` flags before passing them to vLLM.
@@ -1192,6 +1214,18 @@ Full write-up: [`docs/bugs/autorag-ogx-3.5-cascade.md`](bugs/autorag-ogx-3.5-cas
 **Cause:** The dashboard UI rejects S3 connections with an `http://` endpoint. Older `demo/autorag-demo/deploy.sh` and `demo/automl-demo/deploy.sh` wrote the in-cluster endpoint (`http://seaweedfs-s3.<ns>.svc:8333`) into the connection secret.
 
 **Fix:** Re-run `demo/autorag-demo/deploy.sh -n autorag-demo` (or the automl one). The connection now uses the backend's edge-TLS Route via `get_storage_external_endpoint` (`https://seaweedfs-s3-<ns>.apps.<cluster-domain>`); the DSPA keeps the in-cluster HTTP endpoint. Verified 2026-11-10 on RHOAI 3.5.1 and 3.4.6.
+
+### AutoML/AutoRAG Pipelines Missing in a Project
+
+**Symptom:** The dashboard AutoRAG or AutoML page has nothing to run, and the project's pipeline list has no AutoML/AutoRAG pipelines.
+
+**Cause:** A DSPA created from YAML needs `spec.apiServer.managedPipelines: {}` (RHOAI 3.5 Working with AutoRAG ch.3 and Working with AutoML prerequisites). Without it no managed pipelines are registered. Older toolkit versions omitted it.
+
+**Fix:** Re-run `demo/autorag-demo/deploy.sh` or `demo/automl-demo/deploy.sh`; it re-applies the DSPA when the field is missing. Or patch it:
+```bash
+oc patch dspa <name> -n <ns> --type merge -p '{"spec":{"apiServer":{"managedPipelines":{}}}}'
+```
+Verify from the pipeline list, not the DSPA condition: `ManagedPipelineValid` stays False ("no explicit pipeline list") even when it works. Expected pipelines: `documents-rag-optimization-pipeline`, `documents-indexing-pipeline`, `autogluon-tabular-training-pipeline`, `autogluon-timeseries-training-pipeline`. If runs fail with image pull errors, see RHOAIENG-64768 (TRK-034, needs confirmation on 3.5).
 
 ### OGXServer Phase Failed — ConfigMap Reference Not Found Despite Existing
 

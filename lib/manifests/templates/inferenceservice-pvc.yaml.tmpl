@@ -11,7 +11,7 @@ apiVersion: serving.kserve.io/v1beta1
 kind: InferenceService
 metadata:
   annotations:
-    opendatahub.io/hardware-profile-name: nvidia-gpu
+    opendatahub.io/hardware-profile-name: gpu-profile
     opendatahub.io/hardware-profile-namespace: redhat-ods-applications
     openshift.io/display-name: ${NAME}
     serving.kserve.io/deploymentMode: RawDeployment

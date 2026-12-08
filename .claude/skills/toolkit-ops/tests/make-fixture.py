@@ -137,6 +137,11 @@ R.append({"kind": "Authorino", "metadata": meta("authorino", "redhat-connectivit
 R.append({"kind": "MaaSModelRef", "metadata": meta("simulator", "maas-models"), "status": {"conditions": [cond("Ready")]}})
 R.append({"kind": "LLMInferenceService", "metadata": meta("simulator", "maas-models", labels={"maas.opendatahub.io/model": "true"}),
           "spec": {"model": {"name": "facebook/opt-125m"}}, "status": {"conditions": [cond("Ready")], "url": "https://maas.apps.mock.test/maas-models/simulator"}})
+# LLMISVC with only name+namespace hardware-profile annotations (resource-version missing)
+R.append({"kind": "LLMInferenceService", "metadata": meta("hwp-partial", "maas-models", annotations={
+              "opendatahub.io/hardware-profile-name": "gpu-profile",
+              "opendatahub.io/hardware-profile-namespace": "redhat-ods-applications"}),
+          "spec": {"model": {"name": "x"}}, "status": {"conditions": [cond("Ready")], "url": "https://maas.apps.mock.test/maas-models/hwp-partial"}})
 # Workbench with env drift
 R.append({"kind": "Notebook", "metadata": meta("rate-limit-testing", "maas-ratelimit-demo",
           annotations={"opendatahub.io/hardware-profile-name": "default-profile"}),

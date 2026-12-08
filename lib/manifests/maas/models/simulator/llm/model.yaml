@@ -10,6 +10,9 @@ apiVersion: serving.kserve.io/v1alpha1
 kind: LLMInferenceService
 metadata:
   name: simulator
+  annotations:
+    opendatahub.io/hardware-profile-name: default-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
   # Namespace is set by the kustomization.yaml `namespace:` transformer (default: llm).
   # Override by patching the kustomization.yaml namespace field, or use
   # scripts/deploy-maas-model.sh -n <namespace> which does this for you.
