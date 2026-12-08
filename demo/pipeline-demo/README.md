@@ -28,7 +28,7 @@ Run parameters: `raw_data_path` (GitHub raw `sample-loans.csv`; override with `P
 - **S3 credentials:** the run is skipped when the S3 credentials are not the demo defaults, because the register step uses the default credentials (known follow-up).
 - **No token:** with a certificate kubeconfig there is no token, so the upload and run are skipped with a warning. Upload `loan-pipeline.yaml` in the dashboard instead.
 - **Status:** Dashboard > Develop and train > Pipelines > Runs > `loan-approval-run-1`, or check the step pods: `oc get pods -n pipeline-demo`.
-- **Verified:** live on RHOAI 3.5.4: upload worked, the run started and data-prep succeeded.
+- **Verified:** live on RHOAI 3.5.4: upload worked and `loan-approval-run-1` SUCCEEDED end to end, including Model Registry registration (`loan-approval-kfp` v1).
 
 ## Pipelines
 
