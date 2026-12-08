@@ -207,9 +207,11 @@ Dashboard includes: tokens/sec, TTFT percentiles, GPU utilization, KV cache, req
 ### NVIDIA DCGM Metrics
 
 GPU-level metrics (already available via GPU Operator):
-- `DCGM_FI_DEV_GPU_UTIL` — GPU compute utilization
-- `DCGM_FI_DEV_MEM_COPY_UTIL` — memory bandwidth
-- `DCGM_FI_DEV_FB_USED` — framebuffer (VRAM) used
+- `DCGM_FI_DEV_GPU_UTIL` (`DCGM_FI_DEV_GPU_UTIL_RATIO`, 0-1, on dcgm-exporter 4.9) — GPU compute utilization
+- `DCGM_FI_DEV_MEM_COPY_UTIL` (`DCGM_FI_DEV_MEMORY_UTIL_RATIO` on 4.9) — memory bandwidth
+- `DCGM_FI_DEV_FB_USED` (`DCGM_FI_DEV_FB_USED_BYTES` on 4.9) — framebuffer (VRAM) used
+
+GPU Operator 26.7.3 ships dcgm-exporter 4.9, which renamed these metrics. The toolkit's NIM dashboard queries both names; see `docs/TROUBLESHOOTING.md` (GPU Operator 26.7.3 / dcgm-exporter 4.9).
 
 ## Model Options
 

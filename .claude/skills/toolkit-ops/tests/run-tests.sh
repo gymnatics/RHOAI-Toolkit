@@ -58,6 +58,7 @@ expect "$WORK/infra.tsv" infra gpu-allocatable PASS
 expect "$WORK/infra.tsv" infra gpu-taint PASS
 expect "$WORK/infra.tsv" infra gpu-dra PASS
 expect "$WORK/infra.tsv" infra default-storageclass PASS
+expect "$WORK/infra.tsv" infra gpu-dcgm-metrics PASS
 expect "$WORK/infra.tsv" infra ocp-mcp-lco INFO
 expect "$WORK/infra.tsv" infra user-workload-monitoring PASS
 
@@ -66,6 +67,47 @@ expect "$WORK/infra.tsv" infra gpu-contention WARN
 expect "$WORK/infra.tsv" infra stale-pods WARN
 grep -q 'GPUs held by: financial-loan-demo/model-training-0' "$WORK/infra.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: GPU holder not named"; }
 grep -q 'cloud instances are STOPPED: gpu-1' "$WORK/infra.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: stopped-instance cause not named"; }
+
+# dcgm-exporter 4.9 metric rename (RHAI-139289): GPU Operator 26.7.3 default exporter 4.9.0 + RHOAI 3.5.2
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-dcgm.json" "$WORK/fixture-dcgm-pinned.json" "$WORK/fixture-dcgm-pinned-new.json" "$WORK/fixture-dcgm-36.json" <<'PY'
+import copy, json, sys
+base = json.load(open(sys.argv[1]))
+NEW = "nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0-distroless@sha256:abc"
+PIN = "nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless"
+def mk(csv_ver, ds_img, pinned=False, rhoai=None):
+    f = copy.deepcopy(base)
+    for r in f["resources"]:
+        if r["kind"] == "ClusterServiceVersion" and r["metadata"]["name"].startswith("gpu-operator-certified"):
+            r["metadata"]["name"] = "gpu-operator-certified.v" + csv_ver
+            r["spec"]["version"] = csv_ver
+            r["spec"]["relatedImages"] = [{"name": "dcgm-exporter-image", "image": NEW}]
+        if rhoai and r["kind"] == "ClusterServiceVersion" and r["metadata"]["name"].startswith("rhods-operator"):
+            r["metadata"]["name"] = "rhods-operator.v" + rhoai
+            r["spec"]["version"] = rhoai
+    cp = {"kind": "ClusterPolicy", "metadata": {"name": "gpu-cluster-policy"}, "spec": {}}
+    if pinned:
+        cp["metadata"]["annotations"] = {"rhoai-toolkit.io/dcgm-exporter-pin": "RHAI-139289"}
+        cp["spec"]["dcgmExporter"] = {"repository": "nvcr.io/nvidia/k8s", "image": "dcgm-exporter", "version": "4.6.1-4.8.4-distroless"}
+    f["resources"].append(cp)
+    f["resources"].append({"kind": "DaemonSet", "metadata": {"name": "nvidia-dcgm-exporter", "namespace": "nvidia-gpu-operator"},
+                           "spec": {"template": {"spec": {"containers": [{"name": "dcgm-exporter", "image": ds_img}]}}}})
+    return f
+json.dump(mk("26.7.3", NEW), open(sys.argv[2], "w"))
+json.dump(mk("26.7.3", PIN, pinned=True), open(sys.argv[3], "w"))
+json.dump(mk("26.10.0", PIN, pinned=True), open(sys.argv[4], "w"))
+json.dump(mk("26.7.3", NEW, rhoai="3.6.0"), open(sys.argv[5], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-dcgm.json" run infra-dcgm check-infra.sh
+expect "$WORK/infra-dcgm.tsv" infra gpu-dcgm-metrics WARN
+grep -q 'fix-dcgm-exporter-metrics.sh' "$WORK/infra-dcgm.tsv" && grep -q 'RHAI-139289' "$WORK/infra-dcgm.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: dcgm WARN lacks fix script / RHAI-139289"; }
+MOCK_OC_FIXTURE="$WORK/fixture-dcgm-pinned.json" run infra-dcgm-pinned check-infra.sh
+expect "$WORK/infra-dcgm-pinned.tsv" infra gpu-dcgm-metrics PASS
+grep -q 'dcgm-exporter pinned' "$WORK/infra-dcgm-pinned.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: dcgm pinned PASS message missing"; }
+MOCK_OC_FIXTURE="$WORK/fixture-dcgm-pinned-new.json" run infra-dcgm-pinned-new check-infra.sh
+expect "$WORK/infra-dcgm-pinned-new.tsv" infra gpu-dcgm-metrics WARN
+grep -q 're-validate' "$WORK/infra-dcgm-pinned-new.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: dcgm re-validate WARN missing"; }
+MOCK_OC_FIXTURE="$WORK/fixture-dcgm-36.json" run infra-dcgm-36 check-infra.sh
+expect "$WORK/infra-dcgm-36.tsv" infra gpu-dcgm-metrics INFO
 
 run platform check-platform.sh
 expect "$WORK/platform.tsv" operators rhods-operator PASS

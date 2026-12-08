@@ -24,6 +24,7 @@ RN = RHOAI 3.5 release notes, DOCS = docs.redhat.com/en/documentation/red_hat_op
 | Service Mesh 2 | cannot coexist with OCP Gateway API | rhoai-knowledge `adjacent/rhoai-feature-dependency-matrix.md` |
 | User Workload Monitoring | needed by MaaS, llm-d metrics | dependency matrix (MaaS row); toolkit `lib/functions/maas-verify.sh verify_maas_35` |
 | DRA GPU nodes (`gpu-dra`) | Nodes labelled `rhoai-toolkit.io/gpu-stack=dra` must each have a `gpu.nvidia.com` ResourceSlice; excluded from `gpu-allocatable`; FAIL if ClusterPolicy and GPUCluster coexist | `demo/dra-gpu-demo`, `docs/guides/DRA-GPU-GUIDE.md` (GPU Operator 26.7 source) |
+| GPU DCGM metrics (`gpu-dcgm-metrics`) | PASS when the exporter is pinned to the pre-4.9 build or still emits old metric names. WARN when exporter >= 4.9.0 and RHOAI <= 3.5 (RHOAI 3.5 only knows the old names); INFO on RHOAI >= 3.6 (confirm the fix); WARN when pinned but the GPU Operator is not 26.7.x | `docs/COMPATIBILITY-TRACKER.md` TRK-036; RHAI-139289; KCS 7150817 |
 | GPU taint `nvidia.com/gpu` | HardwareProfiles must tolerate it | Toolkit: `lib/manifests/rhoai/hardware-profile-gpu.yaml`, TOOLKIT-CONTEXT Critical Gotchas |
 
 ## Platform (`check-platform.sh`)

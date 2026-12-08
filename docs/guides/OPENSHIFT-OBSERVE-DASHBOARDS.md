@@ -66,32 +66,20 @@ OpenShift's dashboard viewer uses a **legacy Grafana renderer** (not full Grafan
 
 ## 1. NVIDIA DCGM Exporter Dashboard
 
-This is officially documented by NVIDIA and works out of the box.
+This is based on the dashboard NVIDIA documents. The toolkit ships its own copy (`lib/manifests/dashboards/dcgm-exporter-dashboard.json`) that queries both the old and the new (dcgm-exporter 4.9, GPU Operator 26.7.3) metric names, so it works with either exporter version. The upstream dashboard on `main` only uses one set of names.
 
 ### Steps
 
 ```bash
-# Download the DCGM dashboard JSON
-curl -LfO https://github.com/NVIDIA/dcgm-exporter/raw/main/grafana/dcgm-exporter-dashboard.json
-
-# Create ConfigMap
-oc create configmap nvidia-dcgm-exporter-dashboard \
-  -n openshift-config-managed \
-  --from-file=dcgm-exporter-dashboard.json
-
-# Label for Administrator perspective
-oc label configmap nvidia-dcgm-exporter-dashboard \
-  -n openshift-config-managed \
-  "console.openshift.io/dashboard=true"
-
-# (Optional) Label for Developer perspective
-oc label configmap nvidia-dcgm-exporter-dashboard \
-  -n openshift-config-managed \
-  "console.openshift.io/odc-dashboard=true"
+# Create or refresh the ConfigMap with the toolkit's DCGM dashboard
+# (labelled for the Administrator and Developer perspectives)
+scripts/deploy-dashboards.sh --dashboard dcgm
 
 # Verify
 oc -n openshift-config-managed get cm nvidia-dcgm-exporter-dashboard --show-labels
 ```
+
+Re-run the same command on an existing cluster to update the dashboard in place.
 
 ### Result
 
@@ -106,9 +94,9 @@ Navigate to **Observe > Dashboards** and select **"NVIDIA DCGM Exporter Dashboar
 | GPU Power Usage | Power consumption in watts per GPU |
 | GPU Power Total | Aggregate power consumption (gauge) |
 | GPU SM Clocks | Streaming multiprocessor clock frequency |
-| GPU Utilization | GPU utilization percentage |
-| GPU Framebuffer Mem Used | VRAM usage in MB |
-| Tensor Core Utilization | Tensor/HMMA pipe activity percentage |
+| GPU Utilization | GPU utilization percentage (`DCGM_FI_DEV_GPU_UTIL`, or `DCGM_FI_DEV_GPU_UTIL_RATIO` scaled to percent) |
+| GPU Framebuffer Mem Used | VRAM usage in MB (`DCGM_FI_DEV_FB_USED`, or `DCGM_FI_DEV_FB_USED_BYTES` scaled to MB) |
+| Tensor Core Utilization | Tensor/HMMA pipe activity percentage (`DCGM_FI_PROF_PIPE_TENSOR_ACTIVE`, or `DCGM_FI_PROF_TENSOR_UTIL_RATIO`) |
 
 ### Prerequisite: GPU Operator + DCGM Exporter
 
@@ -120,8 +108,11 @@ oc get pods -n nvidia-gpu-operator | grep dcgm
 
 # Query a DCGM metric via Prometheus
 oc exec -n openshift-monitoring prometheus-k8s-0 -c prometheus -- \
-  curl -s 'http://localhost:9090/api/v1/query?query=DCGM_FI_DEV_GPU_UTIL' | python3 -m json.tool
+  curl -s 'http://localhost:9090/api/v1/query' \
+  --data-urlencode 'query=DCGM_FI_DEV_GPU_UTIL or DCGM_FI_DEV_GPU_UTIL_RATIO' | python3 -m json.tool
 ```
+
+GPU Operator 26.7.3 ships dcgm-exporter 4.9, which renamed all DCGM metrics (old `DCGM_FI_DEV_GPU_UTIL`, new `DCGM_FI_DEV_GPU_UTIL_RATIO`), so the query above uses both. If RHOAI's own GPU dashboards are empty, see `docs/TROUBLESHOOTING.md` (GPU Operator 26.7.3 / dcgm-exporter 4.9).
 
 ### Reference
 
@@ -486,7 +477,7 @@ The variable's label query returned no results. This usually means the underlyin
 
 | Dashboard | Source | Notes |
 |---|---|---|
-| NVIDIA DCGM | [GitHub](https://github.com/NVIDIA/dcgm-exporter/raw/main/grafana/dcgm-exporter-dashboard.json) | Works out of the box |
+| NVIDIA DCGM | `scripts/deploy-dashboards.sh --dashboard dcgm` (based on [NVIDIA's dashboard](https://github.com/NVIDIA/dcgm-exporter/raw/main/grafana/dcgm-exporter-dashboard.json)) | Toolkit copy queries old and new metric names |
 | Knative Serving | Installed automatically with OpenShift Serverless | Already in `openshift-config-managed` |
 | etcd | Installed automatically | Already in `openshift-config-managed` |
 | Node/Cluster Resources | Installed automatically | Already in `openshift-config-managed` |

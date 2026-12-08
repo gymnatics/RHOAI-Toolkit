@@ -14,6 +14,8 @@
 #   TRK-029  Model Registry endpoint/access resolution, pipeline-demo deploy
 #       wiring, KFP pipeline YAML parity, Elyra register notebook, model
 #       catalog registry call (Route + Bearer token + HTTP status)
+#   TRK-036  dcgm-exporter 4.9 metric rename: dashboard dual-name/scaling guards,
+#       fix-dcgm-exporter-metrics.sh apply/revert/status paths, opt-in installer hook
 #
 # Usage: /bin/bash tests/test-lib-regressions.sh   (works on macOS bash 3.2)
 # Needs: jq, envsubst, base64
@@ -720,6 +722,161 @@ expect "ensure_hardware_profile: unknown profile -> rc 1" "$([ "$RC" -eq 1 ]; ec
 reset_state; echo 5 > "$WORK/state/hwp"
 run /bin/bash -c "$HWP_SRC; resolve_model_hardware_profile cpu t-ns; echo \"\$HW_PROFILE_NAME \$HW_PROFILE_NS \$HW_PROFILE_RV\""
 expect "resolve_model_hardware_profile cpu -> default-profile coordinates exported" "$(printf '%s' "$OUT" | tail -1 | grep -qx 'default-profile redhat-ods-applications 5'; echo $?)" "rc=$RC $OUT"
+
+echo "== TRK-036: dcgm-exporter 4.9 metric rename =="
+MAN="$ROOT_DIR/lib/manifests"
+DCGM_DASH="$MAN/dashboards/dcgm-exporter-dashboard.json $MAN/grafana/nvidia-dcgm-dashboard.json $MAN/grafana/nim-dashboard.json"
+ALL_DASH=$(ls "$MAN"/dashboards/*.json "$MAN"/grafana/*.json)
+
+# 1: every dashboard JSON (and the unpin patch) parses; the pin template renders valid JSON
+JSON_BAD=""
+for f in $ALL_DASH "$MAN/operators/dcgm-exporter-unpin-patch.json"; do jq empty "$f" >/dev/null 2>&1 || JSON_BAD="$JSON_BAD $f"; done
+RENDERED=$(DCGM_EXPORTER_PIN_REPOSITORY=r DCGM_EXPORTER_PIN_IMAGE=i DCGM_EXPORTER_PIN_VERSION=v \
+    envsubst '${DCGM_EXPORTER_PIN_REPOSITORY} ${DCGM_EXPORTER_PIN_IMAGE} ${DCGM_EXPORTER_PIN_VERSION}' < "$MAN/operators/dcgm-exporter-pin-patch.json.tmpl")
+printf '%s' "$RENDERED" | jq -e '.spec.dcgmExporter | .repository and .image and .version' >/dev/null 2>&1 || JSON_BAD="$JSON_BAD pin-template"
+expect "dashboard JSON and dcgm patch files are valid" "$([ -z "$JSON_BAD" ]; echo $?)" "bad:$JSON_BAD"
+
+# Every expr/query/definition string in a dashboard
+dash_strings() { jq -r '.. | objects | (.expr?, .query?, .definition?) | strings' "$@" 2>/dev/null; }
+
+# 2: rename guard: any string with an old DCGM name also carries the mapped new name
+DCGM_PAIRS="DEV_GPU_UTIL:DEV_GPU_UTIL_RATIO DEV_MEM_COPY_UTIL:DEV_MEMORY_UTIL_RATIO DEV_GPU_TEMP:DEV_GPU_TEMP_CELSIUS DEV_FB_USED:DEV_FB_USED_BYTES DEV_FB_FREE:DEV_FB_FREE_BYTES DEV_POWER_USAGE:DEV_BOARD_POWER_WATTS DEV_SM_CLOCK:DEV_SM_CLOCK_HERTZ DEV_MEM_CLOCK:DEV_MEMORY_CLOCK_HERTZ PROF_GR_ENGINE_ACTIVE:PROF_GR_ENGINE_UTIL_RATIO PROF_PIPE_TENSOR_ACTIVE:PROF_TENSOR_UTIL_RATIO PROF_DRAM_ACTIVE:PROF_DRAM_UTIL_RATIO DEV_TOTAL_ENERGY_CONSUMPTION:DEV_GPU_ENERGY_JOULES_TOTAL DEV_FB_TOTAL:DEV_FB_CAPACITY_BYTES"
+RENAME_BAD=""
+for f in $ALL_DASH; do
+    dash_strings "$f" > "$WORK/dash-strings.txt"
+    for pair in $DCGM_PAIRS; do
+        old="DCGM_FI_${pair%%:*}"; new="DCGM_FI_${pair##*:}"
+        while IFS= read -r str; do
+            [ -z "$str" ] && continue
+            if printf '%s' "$str" | grep -Eq "(^|[^A-Za-z0-9_])${old}(\$|[^A-Za-z0-9_])"; then
+                printf '%s' "$str" | grep -Eq "(^|[^A-Za-z0-9_])${new}(\$|[^A-Za-z0-9_])" || RENAME_BAD="$RENAME_BAD $(basename "$f"):$old"
+            fi
+        done < "$WORK/dash-strings.txt"
+    done
+done
+expect "dashboards: every old DCGM metric name has its renamed counterpart" "$([ -z "$RENAME_BAD" ]; echo $?)" "bad:$RENAME_BAD"
+
+# 3: scaling guard (new names are ratios / bytes / hertz; panels keep their old units)
+SCALE_BAD=""
+for f in $DCGM_DASH; do
+    dash_strings "$f" > "$WORK/dash-strings.txt"
+    while IFS= read -r str; do
+        case "$str" in label_values\(*) continue ;; esac  # template variables list label values, no scaling
+        case "$str" in
+            *DCGM_FI_DEV_GPU_UTIL_RATIO*|*DCGM_FI_DEV_MEMORY_UTIL_RATIO*) printf '%s' "$str" | grep -qF '* 100' || SCALE_BAD="$SCALE_BAD util:$(basename "$f")" ;;
+        esac
+        case "$str" in
+            *DCGM_FI_DEV_SM_CLOCK\{*) printf '%s' "$str" | grep -qF '* 1000000' || SCALE_BAD="$SCALE_BAD smclock:$(basename "$f")" ;;
+        esac
+    done < "$WORK/dash-strings.txt"
+done
+for f in "$MAN/dashboards/dcgm-exporter-dashboard.json" "$MAN/grafana/nvidia-dcgm-dashboard.json"; do
+    dash_strings "$f" | grep 'DCGM_FI_DEV_FB_USED_BYTES' | grep -qF '/ 1048576' || SCALE_BAD="$SCALE_BAD fb:$(basename "$f")"
+done
+expect "dashboards: ratio, hertz and bytes names are scaled to the panel unit" "$([ -z "$SCALE_BAD" ]; echo $?)" "bad:$SCALE_BAD"
+
+# Stub oc for the dcgm library: ClusterPolicy / CSV state in $STUB_STATE
+mkdir -p "$WORK/bin-dcgm"
+cat > "$WORK/bin-dcgm/oc" <<'STUBEOF'
+#!/bin/bash
+S="$STUB_STATE"
+printf '%s\n' "$*" >> "$STUB_LOG"
+case "$1 $2" in
+    "whoami "*) echo admin; exit 0 ;;
+    "get csv") cat "$S/gpu-csv.json" 2>/dev/null; exit 0 ;;
+    "get clusterpolicies.nvidia.com")
+        if [ "$3" = "-o" ]; then cat "$S/cp-names" 2>/dev/null; else cat "$S/cp-dcgm" 2>/dev/null; fi
+        exit 0 ;;
+    "get gpuclusters.nvidia.com") cat "$S/gc-names" 2>/dev/null; exit 0 ;;
+    "patch clusterpolicies.nvidia.com")
+        pf=""; prev=""
+        for a in "$@"; do [ "$prev" = "--patch-file" ] && pf="$a"; prev="$a"; done
+        cp "$pf" "$S/patch-body"
+        jq -r '[.spec.dcgmExporter.repository, .spec.dcgmExporter.image, .spec.dcgmExporter.version] | map(. // "") | join("|")' "$pf" > "$S/cp-dcgm"
+        echo "clusterpolicy.nvidia.com/$3 patched"; exit 0 ;;
+esac
+exit 0
+STUBEOF
+chmod +x "$WORK/bin-dcgm/oc"
+
+DCGM_NEW_IMG="nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0-distroless@sha256:abc"
+DCGM_OLD_IMG="nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless"
+dcgm_state() {  # <csv dcgm image> <override repo|image|version> [cp name, empty = no ClusterPolicy]
+    reset_state
+    jq -n --arg img "$1" '{items:[{metadata:{name:"gpu-operator-certified.v26.7.3"},spec:{version:"26.7.3",relatedImages:[{name:"dcgm-exporter-image",image:$img}]}}]}' > "$WORK/state/gpu-csv.json"
+    printf '%s' "$2" > "$WORK/state/cp-dcgm"
+    if [ -n "${3:-}" ]; then printf '%s\n' "$3" > "$WORK/state/cp-names"; else : > "$WORK/state/cp-names"; fi
+    : > "$WORK/state/gc-names"
+}
+dcgm_fix() { run env PATH="$WORK/bin-dcgm:$PATH" /bin/bash "$ROOT_DIR/scripts/fix-dcgm-exporter-metrics.sh" "$@"; }
+dcgm_patches() { grep -c '^patch ' "$STUB_LOG" 2>/dev/null || true; }
+DCGM_LIB="source '$ROOT_DIR/lib/utils/colors.sh'; source '$ROOT_DIR/lib/functions/dcgm-exporter.sh'"
+
+# 4: exporter version parsing
+run /bin/bash -c "$DCGM_LIB; dcgm_exporter_version_from_image '$DCGM_NEW_IMG'; dcgm_exporter_version_from_image '$DCGM_OLD_IMG'; dcgm_ver_ge 4.9.0 4.9.0 && echo ge-eq; dcgm_ver_ge 4.8.4 4.9.0 || echo lt"
+expect "dcgm: exporter version parsed from digest and plain tags, ver_ge compares" "$([ "$OUT" = "$(printf '4.9.0\n4.8.4\nge-eq\nlt')" ]; echo $?)" "$OUT"
+
+# 5: apply on a 4.9 operator default with no override -> exactly one patch with the three fields
+dcgm_state "$DCGM_NEW_IMG" "||" gpu-cluster-policy
+dcgm_fix
+expect "dcgm fix: 4.9 default, no override -> one patch, 3 fields, 'Pinned', rc 0" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 1 ] && printf '%s' "$OUT" | grep -q 'Pinned' && jq -e '.spec.dcgmExporter | .repository and .image and .version' "$WORK/state/patch-body" >/dev/null; echo $?)" "rc=$RC $OUT"
+# 6: second apply is a no-op
+: > "$STUB_LOG"
+dcgm_fix
+expect "dcgm fix: second apply -> no patch, 'already pinned'" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'already pinned'; echo $?)" "rc=$RC $OUT"
+# 7: revert nulls the fields, a second revert is a no-op
+: > "$STUB_LOG"
+dcgm_fix --revert
+expect "dcgm fix --revert: patch nulls repository/image/version" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 1 ] && jq -e '.spec.dcgmExporter | .repository == null and .image == null and .version == null' "$WORK/state/patch-body" >/dev/null; echo $?)" "rc=$RC $OUT"
+: > "$STUB_LOG"
+dcgm_fix --revert
+expect "dcgm fix --revert twice: second is 'not pinned', no patch" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'not pinned'; echo $?)" "rc=$RC $OUT"
+
+# 8: no ClusterPolicy
+dcgm_state "$DCGM_NEW_IMG" "||" ""
+dcgm_fix
+expect "dcgm fix: no ClusterPolicy -> rc 0, no patch, message" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'No ClusterPolicy found'; echo $?)" "rc=$RC $OUT"
+
+# 9: operator default exporter below 4.9 -> not needed
+dcgm_state "$DCGM_OLD_IMG" "||" gpu-cluster-policy
+dcgm_fix
+expect "dcgm fix: default 4.8.4 -> 'not needed', no patch" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'not needed'; echo $?)" "rc=$RC $OUT"
+
+# 10: a custom override is kept unless --force
+dcgm_state "$DCGM_NEW_IMG" "example.test/dcgm|dcgm-exporter|5.0.0" gpu-cluster-policy
+dcgm_fix
+expect "dcgm fix: custom override -> skipped without --force" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'custom'; echo $?)" "rc=$RC $OUT"
+dcgm_fix --force
+expect "dcgm fix --force: custom override replaced" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 1 ]; echo $?)" "rc=$RC $OUT"
+
+# 11: installer hook is opt-in: warns only unless DCGM_EXPORTER_PIN=true
+dcgm_state "$DCGM_NEW_IMG" "||" gpu-cluster-policy
+run env -u DCGM_EXPORTER_PIN PATH="$WORK/bin-dcgm:$PATH" /bin/bash -c "$DCGM_LIB; ensure_dcgm_exporter_pin"
+expect "ensure_dcgm_exporter_pin (unset): no patch, warns with the fix command" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'fix-dcgm-exporter-metrics.sh' && printf '%s' "$OUT" | grep -q 'renames DCGM metrics'; echo $?)" "rc=$RC $OUT"
+run env DCGM_EXPORTER_PIN=false PATH="$WORK/bin-dcgm:$PATH" /bin/bash -c "$DCGM_LIB; ensure_dcgm_exporter_pin"
+expect "ensure_dcgm_exporter_pin (false): no patch" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ]; echo $?)" "rc=$RC $OUT"
+run env DCGM_EXPORTER_PIN=true PATH="$WORK/bin-dcgm:$PATH" /bin/bash -c "$DCGM_LIB; ensure_dcgm_exporter_pin"
+expect "ensure_dcgm_exporter_pin (DCGM_EXPORTER_PIN=true): pin patch applied" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 1 ]; echo $?)" "rc=$RC $OUT"
+
+# 12: --dry-run prints the rendered patch and does not patch
+dcgm_state "$DCGM_NEW_IMG" "||" gpu-cluster-policy
+dcgm_fix --dry-run
+expect "dcgm fix --dry-run: prints the JSON patch, no oc patch" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s\n' "$OUT" | grep '^{' | jq -e '.spec.dcgmExporter.version' >/dev/null; echo $?)" "rc=$RC $OUT"
+
+# 13: wiring guard: installers call the opt-in hook
+WIRE_BAD=""
+for f in lib/functions/install-common.sh lib/functions/operators.sh scripts/create-gpu-machineset.sh; do
+    grep -q 'ensure_dcgm_exporter_pin' "$ROOT_DIR/$f" || WIRE_BAD="$WIRE_BAD $f"
+done
+expect "GPU operator installers reference ensure_dcgm_exporter_pin" "$([ -z "$WIRE_BAD" ]; echo $?)" "bad:$WIRE_BAD"
+
+# 14: syntax and help
+SYN_BAD=""
+for f in lib/functions/dcgm-exporter.sh scripts/fix-dcgm-exporter-metrics.sh lib/functions/install-common.sh lib/functions/operators.sh scripts/create-gpu-machineset.sh; do
+    /bin/bash -n "$ROOT_DIR/$f" 2>/dev/null || SYN_BAD="$SYN_BAD $f"
+done
+run /bin/bash "$ROOT_DIR/scripts/fix-dcgm-exporter-metrics.sh" -h
+expect "dcgm scripts: bash -n clean, -h lists --revert --status --dry-run" "$([ -z "$SYN_BAD" ] && [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q -- '--revert' && printf '%s' "$OUT" | grep -q -- '--status' && printf '%s' "$OUT" | grep -q -- '--dry-run'; echo $?)" "bad:$SYN_BAD rc=$RC"
 
 ################################################################################
 echo

@@ -898,7 +898,7 @@ oc get pods -n redhat-ods-monitoring | grep perses
 
 **Error:** Observe & Monitor GPU panels are empty and Observe & Monitor > Infrastructure shows "Consumption metrics unavailable. Install a supported GPU operator", even though the GPU Operator is installed and the DCGM exporter targets are `up`.
 
-**Root cause:** NVIDIA GPU Operator 26.7.3 ships dcgm-exporter 4.9.0 (image tag `4.7.0-4.9.0-distroless`), which renamed every DCGM metric and changed units (for example `DCGM_FI_DEV_GPU_UTIL` → `DCGM_FI_DEV_GPU_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED` → `DCGM_FI_DEV_FB_USED_BYTES`). RHOAI 3.5 (collector rules and dashboard) and the toolkit's console DCGM dashboard only query the old names. Tracked as RHAI-139289 (no fix version yet), KCS 7150817, tracker TRK-036.
+**Root cause:** NVIDIA GPU Operator 26.7.3 ships dcgm-exporter 4.9.0 (image tag `4.7.0-4.9.0-distroless`), which renamed every DCGM metric and changed units (for example `DCGM_FI_DEV_GPU_UTIL` → `DCGM_FI_DEV_GPU_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED` → `DCGM_FI_DEV_FB_USED_BYTES`). RHOAI 3.5 (collector rules and dashboard) only queries the old names (the toolkit's own DCGM dashboards query both). Tracked as RHAI-139289 (no fix version yet), KCS 7150817, tracker TRK-036.
 
 **Check:**
 ```bash
@@ -915,6 +915,14 @@ oc patch clusterpolicy "$CP" --type merge -p \
 oc patch clusterpolicy "$CP" --type merge -p '{"spec":{"dcgmExporter":{"repository":null,"image":null,"version":null}}}'
 ```
 Disconnected clusters: mirror `nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless` first.
+
+Or run `scripts/fix-dcgm-exporter-metrics.sh` (`--status` to check, `--revert` to undo; also `--dry-run`, `--force`). It pins every ClusterPolicy only when the GPU Operator's default exporter is >= 4.9.0 and never touches a custom exporter version without `--force`. Then refresh the console dashboard with `scripts/deploy-dashboards.sh --dashboard dcgm`. The pin also holds back later exporter updates (including CVE rebuilds), so revert it once RHAI-139289 ships a fix.
+
+The toolkit's DCGM dashboards (console, Grafana, NIM) query both the old and new metric names, so they work with either exporter version, with or without the pin.
+
+For installs, the GPU Operator install paths only warn with the fix command. Set `DCGM_EXPORTER_PIN=true` to apply the pin during install.
+
+**RHOAI 3.5.1: utilization still empty with the pin.** Temperature, memory, power and clock panels work but GPU utilization stays empty. The 3.5.1 data-science-collector drops `nvidia_gpu_utilization_ratio` and `nvidia_gpu_memory_utilization_ratio` (and the `accelerator_*` rules built on them) because the prometheus exporter rejects the relabel label `__tmp_scale_needed` ("is not a valid label name"). This is RHAI-130981, fixed in RHOAI 3.5.2; upgrade to 3.5.2 or later (tracker TRK-037).
 
 ### Observability Dashboard — GPU Metrics Show "No data" (older cause: no DCGM ServiceMonitor)
 
@@ -952,8 +960,9 @@ EOF
 ```bash
 TOKEN=$(oc create token prometheus-k8s -n openshift-monitoring)
 curl -sk -H "Authorization: Bearer $TOKEN" \
-  "https://thanos-querier-openshift-monitoring.apps.<cluster>/api/v1/query?query=DCGM_FI_DEV_GPU_UTIL"
-# Should return results for each GPU node
+  --data-urlencode 'query=DCGM_FI_DEV_GPU_UTIL or DCGM_FI_DEV_GPU_UTIL_RATIO' \
+  "https://thanos-querier-openshift-monitoring.apps.<cluster>/api/v1/query"
+# Should return results for each GPU node (the query covers both exporter metric names)
 ```
 
 ### HardwareProfile Toleration Error — `value must be empty when operator is Exists`

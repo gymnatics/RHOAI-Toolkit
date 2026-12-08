@@ -340,8 +340,13 @@ install_nfd_operator() {
 install_gpu_operator() {
     print_step "Installing NVIDIA GPU Operator..."
 
+    # dcgm-exporter 4.9 metric rename check (warns; pins only if DCGM_EXPORTER_PIN=true)
+    # shellcheck source=/dev/null
+    source "$ROOT_DIR/lib/functions/dcgm-exporter.sh"
+
     if oc get csv -n nvidia-gpu-operator 2>/dev/null | grep -q gpu-operator; then
         print_info "GPU Operator already installed"
+        ensure_dcgm_exporter_pin || true
         return 0
     fi
 
@@ -359,6 +364,7 @@ install_gpu_operator() {
 
     print_step "Creating ClusterPolicy..."
     oc apply -f "$ROOT_DIR/lib/manifests/operators/gpu-clusterpolicy.yaml"
+    ensure_dcgm_exporter_pin || true
 
     print_success "GPU Operator installed"
 }
@@ -771,14 +777,11 @@ deploy_observe_dashboards() {
             continue
         fi
 
-        if oc get configmap "$cm_name" -n "$namespace" &>/dev/null; then
-            print_info "Dashboard '$cm_name' already exists [SKIP]"
-            continue
-        fi
-
+        # Create or update in place so dashboard fixes reach existing installs
         oc create configmap "$cm_name" \
             -n "$namespace" \
-            --from-file="$dashboard_dir/$file"
+            --from-file="$dashboard_dir/$file" \
+            --dry-run=client -o yaml | oc apply -f -
 
         oc label configmap "$cm_name" \
             -n "$namespace" \

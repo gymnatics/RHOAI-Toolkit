@@ -161,6 +161,49 @@ if [ -n "$dra_nodes" ]; then
     fi
 fi
 
+# --- dcgm-exporter metric names (GPU Operator 26.7.x ships 4.9.x; RHOAI 3.5 dashboards use the old names; RHAI-139289) ---
+gpu_csv_json="$(k get csv -n nvidia-gpu-operator -o json | jq -c '[.items[]? | select(.metadata.name|startswith("gpu-operator-certified"))][0] // empty' 2>/dev/null)"
+if [ -n "$gpu_csv_json" ]; then
+    dcgm_csv_ver="$(echo "$gpu_csv_json" | jq -r '.spec.version // empty')"
+    dcgm_csv_img="$(echo "$gpu_csv_json" | jq -r '[.spec.relatedImages[]? | select(.name=="dcgm-exporter-image") | .image][0] // empty')"
+    dcgm_ds_img="$(k get daemonset nvidia-dcgm-exporter -n nvidia-gpu-operator -o json | jq -r '.spec.template.spec.containers[0].image // empty' 2>/dev/null)"
+    dcgm_cp_json="$(k get clusterpolicies.nvidia.com -o json | jq -c '.items[0] // empty' 2>/dev/null)"
+    dcgm_ov_ver=""; dcgm_ov_img=""; dcgm_pin_ann=""
+    if [ -n "$dcgm_cp_json" ]; then
+        dcgm_ov_ver="$(echo "$dcgm_cp_json" | jq -r '.spec.dcgmExporter.version // empty')"
+        dcgm_ov_repo="$(echo "$dcgm_cp_json" | jq -r '.spec.dcgmExporter.repository // empty')"
+        dcgm_ov_name="$(echo "$dcgm_cp_json" | jq -r '.spec.dcgmExporter.image // empty')"
+        [ -n "$dcgm_ov_ver" ] && dcgm_ov_img="${dcgm_ov_repo:+$dcgm_ov_repo/}${dcgm_ov_name:-dcgm-exporter}:$dcgm_ov_ver"
+        dcgm_pin_ann="$(echo "$dcgm_cp_json" | jq -r '.metadata.annotations["rhoai-toolkit.io/dcgm-exporter-pin"] // empty')"
+    fi
+    dcgm_img="${dcgm_ds_img:-${dcgm_ov_img:-$dcgm_csv_img}}"
+    dcgm_tag="${dcgm_img%%@*}"; dcgm_tag="${dcgm_tag##*:}"
+    dcgm_exp=""
+    case "${dcgm_img%%@*}" in *:*) case "$dcgm_tag" in */*) ;; *) dcgm_exp="$(echo "$dcgm_tag" | cut -d- -f2)" ;; esac ;; esac
+    dcgm_rv="$(echo "${RHOAI_CSV_VERSION:-}" | cut -d. -f1-2)"
+    dcgm_pinned=false; { [ -n "$dcgm_ov_ver" ] || [ -n "$dcgm_pin_ann" ]; } && dcgm_pinned=true
+    dcgm_fixhint="scripts/fix-dcgm-exporter-metrics.sh (pins 4.6.1-4.8.4-distroless; --revert undoes), then scripts/deploy-dashboards.sh --dashboard dcgm"
+    if [ -z "$dcgm_exp" ]; then
+        record infra gpu-dcgm-metrics SKIP "dcgm-exporter image/version not determinable (GPU Operator ${dcgm_csv_ver:-unknown})"
+    elif ver_ge "$dcgm_exp" "4.9.0"; then
+        if [ -z "$dcgm_rv" ] || ! ver_ge "$dcgm_rv" "3.6"; then
+            record infra gpu-dcgm-metrics WARN "dcgm-exporter $dcgm_exp (GPU Operator ${dcgm_csv_ver:-unknown}) renamed DCGM metrics; RHOAI ${RHOAI_CSV_VERSION:-unknown} GPU dashboards show no data (RHAI-139289, KCS 7150817)" "$dcgm_fixhint"
+        else
+            record infra gpu-dcgm-metrics INFO "dcgm-exporter $dcgm_exp renamed DCGM metrics; RHOAI ${RHOAI_CSV_VERSION} should include the RHAI-139289 fix - confirm the GPU dashboards show data"
+        fi
+    elif [ "$dcgm_pinned" = "true" ]; then
+        if [[ "$dcgm_csv_ver" != 26.7.* ]]; then
+            record infra gpu-dcgm-metrics WARN "dcgm-exporter pinned (${dcgm_ov_ver:-annotation}) but GPU Operator is ${dcgm_csv_ver:-unknown}; re-validate the pin" "scripts/fix-dcgm-exporter-metrics.sh --status; scripts/fix-dcgm-exporter-metrics.sh --revert if no longer needed"
+        elif [ -n "$dcgm_rv" ] && ver_ge "$dcgm_rv" "3.6"; then
+            record infra gpu-dcgm-metrics INFO "dcgm-exporter pinned to ${dcgm_ov_ver:-$dcgm_exp}; RHOAI $RHOAI_CSV_VERSION may no longer need the pin (RHAI-139289)" "scripts/fix-dcgm-exporter-metrics.sh --revert"
+        else
+            record infra gpu-dcgm-metrics PASS "dcgm-exporter pinned to ${dcgm_ov_ver:-$dcgm_exp} (RHAI-139289 workaround)"
+        fi
+    else
+        record infra gpu-dcgm-metrics PASS "dcgm-exporter $dcgm_exp uses the metric names RHOAI expects"
+    fi
+fi
+
 # --- GPU contention: Pending GPU pods, who holds the GPUs, stale pods after a restart ----
 pods_json="$(k get pods -A -o json)"
 gpu_pending="$(echo "$pods_json" | jq -r '[.items[] | select(.status.phase=="Pending")

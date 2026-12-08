@@ -17,7 +17,8 @@ RES = FIX["resources"]
 ALIAS = {"deploy": "deployment", "csv": "clusterserviceversion", "dsc": "datasciencecluster",
          "dsci": "dscinitialization", "co": "clusteroperator", "sc": "storageclass", "ns": "namespace",
          "svc": "service", "cm": "configmap", "sa": "serviceaccount", "isvc": "inferenceservice",
-         "machinesets": "machineset", "crd": "customresourcedefinition", "is": "imagestream"}
+         "machinesets": "machineset", "crd": "customresourcedefinition", "is": "imagestream",
+         "clusterpolicies": "clusterpolicy", "ds": "daemonset"}
 
 
 def norm_kind(k):
