@@ -287,11 +287,11 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "avg(DCGM_FI_DEV_GPU_UTIL{namespace=~\"$namespace\"})",
+          "expr": "avg((DCGM_FI_DEV_GPU_UTIL_RATIO{exported_namespace=~\"$namespace\"} * 100) or DCGM_FI_DEV_GPU_UTIL{exported_namespace=~\"$namespace\"})",
           "legendFormat": "GPU Compute %"
         },
         {
-          "expr": "avg(DCGM_FI_DEV_MEM_COPY_UTIL{namespace=~\"$namespace\"})",
+          "expr": "avg((DCGM_FI_DEV_MEMORY_UTIL_RATIO{exported_namespace=~\"$namespace\"} * 100) or DCGM_FI_DEV_MEM_COPY_UTIL{exported_namespace=~\"$namespace\"})",
           "legendFormat": "GPU Memory BW %"
         }
       ]
@@ -310,11 +310,11 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "avg(DCGM_FI_DEV_FB_USED{namespace=~\"$namespace\"}) * 1024 * 1024",
+          "expr": "avg(DCGM_FI_DEV_FB_USED_BYTES{exported_namespace=~\"$namespace\"} or (DCGM_FI_DEV_FB_USED{exported_namespace=~\"$namespace\"} * 1048576))",
           "legendFormat": "Used"
         },
         {
-          "expr": "avg(DCGM_FI_DEV_FB_FREE{namespace=~\"$namespace\"}) * 1024 * 1024",
+          "expr": "avg(DCGM_FI_DEV_FB_FREE_BYTES{exported_namespace=~\"$namespace\"} or (DCGM_FI_DEV_FB_FREE{exported_namespace=~\"$namespace\"} * 1048576))",
           "legendFormat": "Free"
         }
       ]
