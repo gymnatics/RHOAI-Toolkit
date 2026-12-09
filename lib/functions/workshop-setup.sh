@@ -20,6 +20,7 @@
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/lib/utils/colors.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/utils/common.sh" 2>/dev/null || true
+source "$ROOT_DIR/lib/functions/hardware-profile.sh" 2>/dev/null || true
 
 setup_workshop_users() {
     local user_count="${1:-150}"
@@ -309,6 +310,7 @@ setup_workshop_model_and_mcp() {
     print_success "ServingRuntime created"
 
     print_step "Deploying InferenceService (qwen3-4b)..."
+    ensure_hardware_profile gpu-profile || print_warning "gpu-profile missing; the InferenceService may be rejected by the admission webhook"
     oc apply -f "$ROOT_DIR/lib/manifests/workshop/workshop-inferenceservice.yaml"
     print_success "InferenceService created"
 

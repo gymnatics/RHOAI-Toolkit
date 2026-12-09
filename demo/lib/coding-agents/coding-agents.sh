@@ -24,6 +24,7 @@ source "$_CA_ROOT/lib/utils/os-compat.sh"
 source "$_CA_ROOT/lib/utils/rhoai-version.sh"
 source "$_CA_ROOT/lib/functions/workbench.sh"
 source "$_CA_ROOT/lib/functions/notebook-env.sh"
+source "$_CA_ROOT/lib/functions/hardware-profile.sh"
 [ -f "$_CA_ROOT/demo/lib/rhoai-detect.sh" ] && source "$_CA_ROOT/demo/lib/rhoai-detect.sh"
 
 CA_MANIFESTS="$_CA_DIR/manifests"
@@ -182,9 +183,11 @@ ca_render_model_isvc() {
     TOOL_PARSER_ARGS=$(ca_parser_args_yaml 6)
     CPU_LIMIT="${CPU_LIMIT:-3}"
     MEMORY_LIMIT="${MEMORY_LIMIT:-24Gi}"
-    export TOOL_PARSER_ARGS CPU_LIMIT MEMORY_LIMIT
+    # Best effort: the caller (ca_deploy_model) normally sets HW_PROFILE_RV; empty when no cluster is reachable.
+    HW_PROFILE_RV="${HW_PROFILE_RV-$(hardware_profile_rv gpu-profile 2>/dev/null || true)}"
+    export TOOL_PARSER_ARGS CPU_LIMIT MEMORY_LIMIT HW_PROFILE_RV
     ca_envsubst_file "$CA_MANIFESTS/inferenceservice-coding-model.yaml.tmpl" \
-        '${NAMESPACE} ${MODEL_NAME} ${MODEL_URI} ${MAX_MODEL_LEN} ${TOOL_PARSER_ARGS} ${CPU_LIMIT} ${MEMORY_LIMIT}'
+        '${NAMESPACE} ${MODEL_NAME} ${MODEL_URI} ${MAX_MODEL_LEN} ${TOOL_PARSER_ARGS} ${CPU_LIMIT} ${MEMORY_LIMIT} ${HW_PROFILE_RV}'
 }
 
 ca_deploy_model() {
@@ -192,6 +195,9 @@ ca_deploy_model() {
     ca_ensure_vllm_runtime "$NAMESPACE"
     # Resolve the parsers here for the log line; ca_render_model_isvc runs in a pipeline subshell.
     ca_qwen_parsers "$MODEL_URI"
+    ensure_hardware_profile gpu-profile || print_warning "gpu-profile missing; the model may be rejected by the admission webhook"
+    export HW_PROFILE_RV
+    HW_PROFILE_RV="$(hardware_profile_rv gpu-profile)"
     print_step "Applying InferenceService $MODEL_NAME (parsers: tool=$CA_TOOL_PARSER reasoning=${CA_REASONING_PARSER:-none})..."
     ca_render_model_isvc | oc apply -f -
 }

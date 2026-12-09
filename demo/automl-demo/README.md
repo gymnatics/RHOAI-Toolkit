@@ -87,6 +87,8 @@ This deploys:
 - RHOAI 3.4 with `aipipelines: Managed` in DataScienceCluster
 - At least 4 CPUs and 16 GiB memory available for scheduling
 - CSV data: UTF-8 encoding, comma delimiters, header row, max 32 MiB (dashboard upload)
+- DSPA with `spec.apiServer.managedPipelines: {}` when created from YAML (RHOAI 3.5 Working with AutoML prerequisites). `manifests/pipeline-server.yaml` sets it, and `deploy.sh` re-applies the DSPA when the field is missing, so re-running fixes existing projects. Without it no AutoML pipelines are registered and the dashboard page has nothing to run. The DSPA condition `ManagedPipelineValid` stays False ("no explicit pipeline list") even when it works; check the pipeline list for `autogluon-tabular-training-pipeline` and `autogluon-timeseries-training-pipeline`.
+- RHOAIENG-64768 (AutoML/AutoRAG runs fail with image pull errors; upload updated pipeline definitions) comes from the 3.4 docs and is still referenced in the 3.5 AutoML guide. It probably doesn't apply to 3.5 (an AutoRAG run from the managed pipelines succeeded on 3.5.1). Needs confirmation (tracker TRK-034).
 
 ## Limitations (Technology Preview)
 

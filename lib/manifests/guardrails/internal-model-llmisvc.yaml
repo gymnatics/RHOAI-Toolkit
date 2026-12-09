@@ -8,14 +8,19 @@
 # tokenizer gotchas this depends on -- same image, same gotchas apply here).
 #
 # Usage:
-#   export NAMESPACE=nemo-guardrails-demo
-#   envsubst < internal-model-llmisvc.yaml | oc apply -f -
+#   source lib/functions/hardware-profile.sh && ensure_hardware_profile default-profile
+#   export NAMESPACE=nemo-guardrails-demo HW_PROFILE_RV="$(hardware_profile_rv default-profile)"
+#   envsubst '${NAMESPACE} ${HW_PROFILE_RV}' < internal-model-llmisvc.yaml | oc apply -f -
 ---
 apiVersion: serving.kserve.io/v1alpha1
 kind: LLMInferenceService
 metadata:
   name: guardrails-internal-model
   namespace: ${NAMESPACE}
+  annotations:
+    opendatahub.io/hardware-profile-name: default-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    opendatahub.io/hardware-profile-resource-version: "${HW_PROFILE_RV}"
 spec:
   model:
     name: facebook/opt-125m

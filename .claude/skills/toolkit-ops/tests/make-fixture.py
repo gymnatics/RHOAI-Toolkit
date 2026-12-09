@@ -84,6 +84,9 @@ R += sub("leader-worker-set", "openshift-lws-operator", "stable-v1.0", "leader-w
 R += sub("rhcl-operator", "openshift-operators", "stable", "rhcl-operator.v1.4.2")
 R += sub("nfd", "openshift-nfd", "stable", "nfd.v4.21.0")
 R += sub("gpu-operator-certified", "nvidia-gpu-operator", "v25.10", "gpu-operator-certified.v25.10.0")
+for r_ in R:  # GPU Operator 25.10 default dcgm-exporter (4.5.x: old metric names)
+    if r_["kind"] == "ClusterServiceVersion" and r_["metadata"]["name"] == "gpu-operator-certified.v25.10.0":
+        r_["spec"]["relatedImages"] = [{"name": "dcgm-exporter-image", "image": "nvcr.io/nvidia/k8s/dcgm-exporter:4.4.1-4.5.2-distroless"}]
 R += sub("kueue-operator", "openshift-operators", "stable-v1.3", "kueue-operator.v1.3.0")
 R.append({"kind": "CustomResourceDefinition", "metadata": meta("llminferenceservices.serving.kserve.io")})
 for c in ["maassubscriptions", "maasauthpolicies", "maasmodelrefs", "maastenantconfigs"]:
@@ -137,6 +140,11 @@ R.append({"kind": "Authorino", "metadata": meta("authorino", "redhat-connectivit
 R.append({"kind": "MaaSModelRef", "metadata": meta("simulator", "maas-models"), "status": {"conditions": [cond("Ready")]}})
 R.append({"kind": "LLMInferenceService", "metadata": meta("simulator", "maas-models", labels={"maas.opendatahub.io/model": "true"}),
           "spec": {"model": {"name": "facebook/opt-125m"}}, "status": {"conditions": [cond("Ready")], "url": "https://maas.apps.mock.test/maas-models/simulator"}})
+# LLMISVC with only name+namespace hardware-profile annotations (resource-version missing)
+R.append({"kind": "LLMInferenceService", "metadata": meta("hwp-partial", "maas-models", annotations={
+              "opendatahub.io/hardware-profile-name": "gpu-profile",
+              "opendatahub.io/hardware-profile-namespace": "redhat-ods-applications"}),
+          "spec": {"model": {"name": "x"}}, "status": {"conditions": [cond("Ready")], "url": "https://maas.apps.mock.test/maas-models/hwp-partial"}})
 # Workbench with env drift
 R.append({"kind": "Notebook", "metadata": meta("rate-limit-testing", "maas-ratelimit-demo",
           annotations={"opendatahub.io/hardware-profile-name": "default-profile"}),

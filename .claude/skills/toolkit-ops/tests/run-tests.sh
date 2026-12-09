@@ -58,6 +58,7 @@ expect "$WORK/infra.tsv" infra gpu-allocatable PASS
 expect "$WORK/infra.tsv" infra gpu-taint PASS
 expect "$WORK/infra.tsv" infra gpu-dra PASS
 expect "$WORK/infra.tsv" infra default-storageclass PASS
+expect "$WORK/infra.tsv" infra gpu-dcgm-metrics PASS
 expect "$WORK/infra.tsv" infra ocp-mcp-lco INFO
 expect "$WORK/infra.tsv" infra user-workload-monitoring PASS
 
@@ -66,6 +67,47 @@ expect "$WORK/infra.tsv" infra gpu-contention WARN
 expect "$WORK/infra.tsv" infra stale-pods WARN
 grep -q 'GPUs held by: financial-loan-demo/model-training-0' "$WORK/infra.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: GPU holder not named"; }
 grep -q 'cloud instances are STOPPED: gpu-1' "$WORK/infra.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: stopped-instance cause not named"; }
+
+# dcgm-exporter 4.9 metric rename (RHAI-139289): GPU Operator 26.7.3 default exporter 4.9.0 + RHOAI 3.5.2
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-dcgm.json" "$WORK/fixture-dcgm-pinned.json" "$WORK/fixture-dcgm-pinned-new.json" "$WORK/fixture-dcgm-36.json" <<'PY'
+import copy, json, sys
+base = json.load(open(sys.argv[1]))
+NEW = "nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0-distroless@sha256:abc"
+PIN = "nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless"
+def mk(csv_ver, ds_img, pinned=False, rhoai=None):
+    f = copy.deepcopy(base)
+    for r in f["resources"]:
+        if r["kind"] == "ClusterServiceVersion" and r["metadata"]["name"].startswith("gpu-operator-certified"):
+            r["metadata"]["name"] = "gpu-operator-certified.v" + csv_ver
+            r["spec"]["version"] = csv_ver
+            r["spec"]["relatedImages"] = [{"name": "dcgm-exporter-image", "image": NEW}]
+        if rhoai and r["kind"] == "ClusterServiceVersion" and r["metadata"]["name"].startswith("rhods-operator"):
+            r["metadata"]["name"] = "rhods-operator.v" + rhoai
+            r["spec"]["version"] = rhoai
+    cp = {"kind": "ClusterPolicy", "metadata": {"name": "gpu-cluster-policy"}, "spec": {}}
+    if pinned:
+        cp["metadata"]["annotations"] = {"rhoai-toolkit.io/dcgm-exporter-pin": "RHAI-139289"}
+        cp["spec"]["dcgmExporter"] = {"repository": "nvcr.io/nvidia/k8s", "image": "dcgm-exporter", "version": "4.6.1-4.8.4-distroless"}
+    f["resources"].append(cp)
+    f["resources"].append({"kind": "DaemonSet", "metadata": {"name": "nvidia-dcgm-exporter", "namespace": "nvidia-gpu-operator"},
+                           "spec": {"template": {"spec": {"containers": [{"name": "dcgm-exporter", "image": ds_img}]}}}})
+    return f
+json.dump(mk("26.7.3", NEW), open(sys.argv[2], "w"))
+json.dump(mk("26.7.3", PIN, pinned=True), open(sys.argv[3], "w"))
+json.dump(mk("26.10.0", PIN, pinned=True), open(sys.argv[4], "w"))
+json.dump(mk("26.7.3", NEW, rhoai="3.6.0"), open(sys.argv[5], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-dcgm.json" run infra-dcgm check-infra.sh
+expect "$WORK/infra-dcgm.tsv" infra gpu-dcgm-metrics WARN
+grep -q 'fix-dcgm-exporter-metrics.sh' "$WORK/infra-dcgm.tsv" && grep -q 'RHAI-139289' "$WORK/infra-dcgm.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: dcgm WARN lacks fix script / RHAI-139289"; }
+MOCK_OC_FIXTURE="$WORK/fixture-dcgm-pinned.json" run infra-dcgm-pinned check-infra.sh
+expect "$WORK/infra-dcgm-pinned.tsv" infra gpu-dcgm-metrics PASS
+grep -q 'dcgm-exporter pinned' "$WORK/infra-dcgm-pinned.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: dcgm pinned PASS message missing"; }
+MOCK_OC_FIXTURE="$WORK/fixture-dcgm-pinned-new.json" run infra-dcgm-pinned-new check-infra.sh
+expect "$WORK/infra-dcgm-pinned-new.tsv" infra gpu-dcgm-metrics WARN
+grep -q 're-validate' "$WORK/infra-dcgm-pinned-new.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: dcgm re-validate WARN missing"; }
+MOCK_OC_FIXTURE="$WORK/fixture-dcgm-36.json" run infra-dcgm-36 check-infra.sh
+expect "$WORK/infra-dcgm-36.tsv" infra gpu-dcgm-metrics INFO
 
 run platform check-platform.sh
 expect "$WORK/platform.tsv" operators rhods-operator PASS
@@ -153,6 +195,8 @@ grep -q 'provider secret label (ipp-managed' "$WORK/maas-external.tsv" && pass=$
 run serving check-serving.sh --probe
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator" PASS
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator-probe" PASS
+expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator-hwprofile" INFO
+expect "$WORK/serving.tsv" serving "llmisvc:maas-models/hwp-partial-hwprofile" WARN
 expect "$WORK/serving.tsv" serving "isvc:maas-models/bge-m3" INFO
 
 run demos check-demos.sh
@@ -223,6 +267,32 @@ expect "$WORK/notebooks-fl.tsv" nb:financial-loan-demo url:MODEL_REGISTRY_URL PA
 expect "$WORK/notebooks-fl.tsv" nb:financial-loan-demo registry-auth PASS
 MOCK_AUTH_CODE=403 MOCK_OC_FIXTURE="$WORK/fixture-fl.json" run notebooks-fl-403 check-notebooks.sh --demo financial-loan-demo
 expect "$WORK/notebooks-fl-403.tsv" nb:financial-loan-demo registry-auth FAIL
+
+# pipeline-demo workbench: same registry auth path (RHOAI 3.5), MODEL_REGISTRY_URL via notebook-env
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-pd.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+ready = {"type": "Ready", "status": "True", "reason": "PodReady", "message": ""}
+f["resources"] += [
+    {"kind": "Namespace", "metadata": {"name": "pipeline-demo", "labels": {"opendatahub.io/dashboard": "true"}}},
+    {"kind": "Notebook", "metadata": {"name": "ai-pipelines", "namespace": "pipeline-demo"},
+     "spec": {"template": {"spec": {"containers": [{"image": "x/pytorch:2025.2"}]}}}},
+    {"kind": "Pod", "metadata": {"name": "ai-pipelines-0", "namespace": "pipeline-demo",
+                                 "labels": {"notebook-name": "ai-pipelines"}},
+     "status": {"phase": "Running", "conditions": [ready]}},
+    {"kind": "ConfigMap", "metadata": {"name": "notebook-env", "namespace": "pipeline-demo"},
+     "data": {"S3_ENDPOINT": "http://s3.test:8333", "ARTIFACTS_BUCKET": "artifacts",
+              "MODEL_REGISTRY_URL": "https://model-registry-https.apps.test"}},
+]
+f["exec"]["pipeline-demo/ai-pipelines-0"] = {
+    "env": "S3_ENDPOINT=http://s3.test:8333\nARTIFACTS_BUCKET=artifacts\nMODEL_REGISTRY_URL=https://model-registry-https.apps.test",
+    "git": "4de6f4a 2026-10-20", "missing_modules": [], "missing_files": [], "url_code": "401", "auth_url_code": "200"}
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-pd.json" run notebooks-pd check-notebooks.sh --demo pipeline-demo
+expect "$WORK/notebooks-pd.tsv" nb:pipeline-demo registry-auth PASS
+MOCK_AUTH_CODE=403 MOCK_OC_FIXTURE="$WORK/fixture-pd.json" run notebooks-pd-403 check-notebooks.sh --demo pipeline-demo
+expect "$WORK/notebooks-pd-403.tsv" nb:pipeline-demo registry-auth FAIL
 
 run notebooks-exec check-notebooks.sh --demo feast-demo,maas-ratelimit-demo --execute
 expect "$WORK/notebooks-exec.tsv" nb:feast-demo feast-online-retrieval-exec PASS

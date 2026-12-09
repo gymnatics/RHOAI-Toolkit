@@ -8,6 +8,9 @@ metadata:
 spec:
   apiServer:
     deploy: true
+    # Empty managedPipelines enables the managed pipelines (see RHOAI 3.5 "Working with AutoRAG" ch. 3).
+    # Note: the ManagedPipelineValid condition may stay False; list pipelines via the API instead.
+    managedPipelines: {}
   persistenceAgent:
     deploy: true
   scheduledWorkflow:

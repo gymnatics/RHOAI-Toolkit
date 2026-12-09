@@ -11,6 +11,8 @@ if ! type print_step &>/dev/null; then
     source "$_CATALOG_LIB_DIR/lib/utils/colors.sh"
 fi
 
+type resolve_model_registry_endpoint &>/dev/null || source "$_CATALOG_LIB_DIR/lib/functions/model-registry.sh"
+
 CATALOG_NAMESPACE="${CATALOG_NAMESPACE:-rhoai-model-registries}"
 CATALOG_CONFIGMAP="${CATALOG_CONFIGMAP:-model-catalog-sources}"
 
@@ -195,27 +197,58 @@ catalog_rename() {
 catalog_add_from_registry() {
     print_step "Listing models from Model Registry..."
 
-    local registry_url
-    registry_url=$(oc get route model-registry -n "$CATALOG_NAMESPACE" -o jsonpath='{.status.ingress[0].host}' 2>/dev/null)
+    # RHOAI 3.5 registry: HTTPS Route + ServiceAccount/user Bearer token. Reuse the
+    # shared endpoint resolution (Route where spec.to.name == registry, port https-api).
+    local registry_url=""
+    resolve_model_registry_endpoint "${MODEL_REGISTRY_NAMESPACE:-rhoai-model-registries}" >/dev/null 2>&1 || true
+    case "${MODEL_REGISTRY_URL:-}" in
+        https://*.svc|https://*.svc:*) ;;   # in-cluster Service URL is not reachable from here
+        https://*) registry_url="$MODEL_REGISTRY_URL" ;;
+    esac
 
     if [ -z "$registry_url" ]; then
-        print_warning "Model Registry route not found. Checking other namespaces..."
-        registry_url=$(oc get route -A -l app=model-registry -o jsonpath='{.items[0].status.ingress[0].host}' 2>/dev/null)
+        # Fallback: legacy Route lookups (by name, then by label)
+        local host
+        host=$(oc get route model-registry -n "$CATALOG_NAMESPACE" -o jsonpath='{.status.ingress[0].host}' 2>/dev/null || true)
+        if [ -z "$host" ]; then
+            print_warning "Model Registry route not found. Checking other namespaces..."
+            host=$(oc get route -A -l app=model-registry -o jsonpath='{.items[0].status.ingress[0].host}' 2>/dev/null || true)
+        fi
+        [ -n "$host" ] && registry_url="https://$host"
     fi
 
     if [ -z "$registry_url" ]; then
-        print_error "No Model Registry route found"
+        print_error "No Model Registry found: no Route for the registry"
         return 1
     fi
 
-    local models
-    models=$(curl -sk "https://$registry_url/api/model_registry/v1alpha3/registered_models" \
-        -H "Authorization: Bearer $(oc whoami -t)" 2>/dev/null)
-
-    if [ -z "$models" ]; then
-        print_error "Failed to query Model Registry"
+    local token
+    token=$(oc whoami -t 2>/dev/null || true)
+    if [ -z "$token" ]; then
+        print_error "oc whoami -t returned no token (certificate kubeconfig?); log in with: oc login --token=<token> --server=<url>"
         return 1
     fi
+
+    # -k: the cluster ingress CA is usually not in the local trust store (toolkit convention)
+    local resp code models
+    resp=$(curl -sk -w '\n%{http_code}' -H "Authorization: Bearer $token" \
+        "$registry_url/api/model_registry/v1alpha3/registered_models" 2>/dev/null || true)
+    code=$(printf '%s\n' "$resp" | tail -n 1)
+    models=$(printf '%s\n' "$resp" | sed '$d')
+
+    case "$code" in
+        200) ;;
+        401|403)
+            print_error "Model Registry denied access (HTTP $code). Bind your user to the registry Role in ${MODEL_REGISTRY_NAMESPACE:-rhoai-model-registries}:"
+            echo "  oc create rolebinding <name> -n ${MODEL_REGISTRY_NAMESPACE:-rhoai-model-registries} --role=registry-user-${MODEL_REGISTRY_NAME:-<registry>} --user=<username>"
+            echo "  or dashboard: Settings > AI registry settings > Manage permissions"
+            return 1
+            ;;
+        *)
+            print_error "Failed to query Model Registry (HTTP ${code:-none})"
+            return 1
+            ;;
+    esac
 
     echo "$models" | python3 -c "
 import sys, json

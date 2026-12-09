@@ -46,6 +46,8 @@ Every script in `scripts/`, categorized by function. For each: filename, one-lin
 | `deploy-university-safeguard-demo.sh` | Thin wrapper → `demo/university-safeguard-demo/deploy.sh` | `-n <namespace>`, `--delete` |
 | `manage-model-catalog.sh` | Add/remove/list/rename entries in the RHOAI Model Catalog | `list`, `add`, `remove`, `rename`, `add-from-registry`, `apply` (or interactive menu) |
 
+Hardware profiles: `deploy-maas-model.sh` ensures the model's profile exists before apply (`default-profile` for CPU models, `gpu-profile` for GPU models, created from `lib/manifests/rhoai/hardware-profile-{default,gpu}.yaml`) and sets the `opendatahub.io/hardware-profile-resource-version` annotation after, so the dashboard doesn't show "No hardware profile". `serve-model.sh` ensures `gpu-profile` exists (its templates previously named a nonexistent `nvidia-gpu`, which admission rejected). Helpers: `lib/functions/hardware-profile.sh` (`ensure_hardware_profile`, `hardware_profile_rv`, `resolve_model_hardware_profile <cpu\|gpu> <ns>`).
+
 ## 4. GPU & Hardware
 
 | Script | Purpose | Key Flags |
@@ -57,6 +59,7 @@ Every script in `scripts/`, categorized by function. For each: filename, one-lin
 | `create-hardware-profile-quick.sh` | Quick pre-configured GPU profiles (small/medium/large) | `[namespace]`, `--all` |
 | `create-project-hardware-profiles.sh` | Create all 3 hardware profile sizes (gpu, small-gpu, large-gpu) in a project namespace | `[namespace]` (positional) |
 | `fix-hardware-profile.sh` | Fix hardware profile visibility in RHOAI dashboard (old API versions, missing labels) | *(interactive — no flags)* |
+| `fix-dcgm-exporter-metrics.sh` | Pin every ClusterPolicy's dcgm-exporter to `4.6.1-4.8.4-distroless` when GPU Operator 26.7.3 (exporter 4.9, renamed metrics) blanks the RHOAI 3.5 GPU dashboards (RHAI-139289); only when the default exporter is >= 4.9.0, idempotent, never overrides a custom version without `--force`. Install paths only warn unless `DCGM_EXPORTER_PIN=true`. Refresh the console dashboard with `deploy-dashboards.sh --dashboard dcgm` | `--status`, `--revert`, `--dry-run`, `--force`, `-h` |
 | `fix-gpu-resourceflavor.sh` | Fix Kueue ResourceFlavor tolerations for tainted GPU nodes | *(no flags — auto-detects and patches)* |
 | `setup-gpu-scheduling.sh` | Auto-configure GPU scheduling: ResourceFlavor + ClusterQueue + HardwareProfile | `[namespace]` (positional) |
 
@@ -159,6 +162,6 @@ Every script in `scripts/`, categorized by function. For each: filename, one-lin
 - Most scripts require `oc login` to an OpenShift cluster
 - Run from the repository root directory
 - Workstation YAML tooling: scripts that edit YAML (autorag-demo `deploy.sh`, `lib/functions/model-catalog.sh` remove) need either `python3` with PyYAML or mikefarah `yq` v4; `demo/lightspeed-demo/deploy.sh` needs only `jq`. Helpers are in `lib/utils/os-compat.sh` (`find_python_yaml`, `have_yq_v4`, `require_yaml_tool`). `TOOLKIT_PYTHON=<path to python>` selects the interpreter (tried first, then `python3`, `/usr/bin/python3`, `/usr/libexec/platform-python`; override the list with `TOOLKIT_PYTHON_CANDIDATES`). Install with `python3 -m pip install --user pyyaml`, a venv plus `export TOOLKIT_PYTHON=~/.venvs/toolkit/bin/python`, or `brew install yq`
-- Offline test: `tests/test-lib-regressions.sh` (53 assertions, run with `/bin/bash`)
+- Offline test: `tests/test-lib-regressions.sh` (112 assertions, run with `/bin/bash`)
 - Offline test: `tests/test-external-model-render.sh` (59 tests; renders `deploy-external-model.sh` output and checks parity with the static external-model manifests)
 - See `docs/TROUBLESHOOTING.md` for common issues

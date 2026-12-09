@@ -67,15 +67,18 @@ check_route53_zones() {
     echo ""
     echo -e "${CYAN}Checking Route53 Hosted Zones...${NC}"
     
-    local zones=$(aws route53 list-hosted-zones --output json 2>/dev/null)
-    
-    if [ $? -ne 0 ]; then
+    # Declare first: `local x=$(cmd)` makes $? the status of `local`, always 0.
+    local zones=""
+    local _rc=0
+    zones=$(aws route53 list-hosted-zones --output json 2>/dev/null) || _rc=$?
+
+    if [ "$_rc" -ne 0 ]; then
         echo -e "${RED}✗ Failed to list Route53 hosted zones${NC}"
         echo "  Check if you have Route53 permissions"
         return 1
     fi
     
-    local zone_count=$(echo "$zones" | grep -c '"Name"' || echo "0")
+    local zone_count=$(echo "$zones" | grep -c '"Name"' || true)
     
     if [ "$zone_count" -eq 0 ]; then
         echo -e "${RED}✗ No Route53 hosted zones found${NC}"

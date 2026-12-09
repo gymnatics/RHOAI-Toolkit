@@ -8,6 +8,7 @@
 _OPERATORS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$_OPERATORS_LIB_DIR/lib/utils/colors.sh"
 source "$_OPERATORS_LIB_DIR/lib/utils/common.sh"
+source "$_OPERATORS_LIB_DIR/lib/functions/dcgm-exporter.sh"
 
 # Install NFD Operator
 install_nfd_operator() {
@@ -66,6 +67,7 @@ install_gpu_operator() {
             print_step "GPU nodes detected, creating GPU ClusterPolicy..."
             apply_manifest "$_OPERATORS_LIB_DIR/lib/manifests/operators/gpu-clusterpolicy.yaml" "GPU ClusterPolicy"
             print_success "GPU ClusterPolicy created"
+            ensure_dcgm_exporter_pin || true
         else
             print_warning "No GPU nodes detected yet"
             print_info "GPU ClusterPolicy will be created when GPU nodes are added"
@@ -77,6 +79,7 @@ install_gpu_operator() {
         fi
     else
         print_success "GPU ClusterPolicy already exists"
+        ensure_dcgm_exporter_pin || true
     fi
     
     print_success "GPU operator installation complete"

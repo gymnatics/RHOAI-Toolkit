@@ -11,6 +11,11 @@
 #   29  get_storage_credentials: SeaweedFS / AWS / MinIO secret lookup
 #   30  workbench restart wait, clone_if_missing / clone_repo_in_workbench
 #       with terminating or Pending pods, EvalHub token reuse
+#   TRK-029  Model Registry endpoint/access resolution, pipeline-demo deploy
+#       wiring, KFP pipeline YAML parity, Elyra register notebook, model
+#       catalog registry call (Route + Bearer token + HTTP status)
+#   TRK-036  dcgm-exporter 4.9 metric rename: dashboard dual-name/scaling guards,
+#       fix-dcgm-exporter-metrics.sh apply/revert/status paths, opt-in installer hook
 #
 # Usage: /bin/bash tests/test-lib-regressions.sh   (works on macOS bash 3.2)
 # Needs: jq, envsubst, base64
@@ -96,7 +101,22 @@ case "$1 $2" in
     "get secret")
         [ "$jp" = "__json__" ] && { cat "$S/secrets.json" 2>/dev/null || echo '{"items":[]}'; exit 0; }
         exit 0 ;;
-    "get svc") [ -f "$S/svc" ] && exit 0; exit 1 ;;
+    "get modelregistries.modelregistry.opendatahub.io") cat "$S/mr-name" 2>/dev/null || exit 1; exit 0 ;;
+    "get svc")
+        case "$jp" in
+            *spec.ports*) cat "$S/svc-ports" 2>/dev/null; exit 0 ;;
+        esac
+        [ -f "$S/svc" ] && exit 0; exit 1 ;;
+    "get route") cat "$S/routes" 2>/dev/null; exit 0 ;;
+    "get dspa") echo True; exit 0 ;;
+    "get hardwareprofile")
+        [ -f "$S/hwp" ] || exit 1
+        case "$jp" in *resourceVersion*) cat "$S/hwp" ;; esac
+        exit 0 ;;
+    "get llminferenceservice") echo True; exit 0 ;;
+    "get ingresses.config.openshift.io") echo apps.test; exit 0 ;;
+    "get role") cat "$S/roles" 2>/dev/null; exit 0 ;;
+    "whoami -t") cat "$S/whoami-token" 2>/dev/null || exit 1; exit 0 ;;
     "get sa")
         case "$jp" in
             *uid*) cat "$S/sa-uid" 2>/dev/null; exit 0 ;;
@@ -111,7 +131,7 @@ case "$1 $2" in
         done
         echo "kind: ConfigMap"; exit 0 ;;
     "patch configmap") printf '%s' "$pval" > "$S/patch-body"; exit 0 ;;
-    "apply -f") cat > /dev/null; exit "${OC_APPLY_RC:-0}" ;;
+    "apply -f") if [ "$3" = "-" ]; then cat > "$S/applied"; else cp "$3" "$S/applied" 2>/dev/null; fi; grep -q 'kind: HardwareProfile' "$S/applied" 2>/dev/null && echo 888 > "$S/hwp"; exit "${OC_APPLY_RC:-0}" ;;
     "apply -n") cat > /dev/null; exit "${OC_APPLY_RC:-0}" ;;
     "exec "*|"exec"*)
         case "$*" in
@@ -393,6 +413,470 @@ inject "$J" sa-uid-1 "export EVALHUB_TOKEN_ROTATE=1;"
 expect "evalhub: EVALHUB_TOKEN_ROTATE=1 forces mint" "$([ "$(log_count '^create token lmeval-sa')" -eq 1 ]; echo $?)"
 inject "not-a-jwt" sa-uid-1 ""
 expect "evalhub: garbage token -> mint, no crash" "$([ "$RC" -eq 0 ] && [ "$(log_count '^create token lmeval-sa')" -eq 1 ]; echo $?)" "rc=$RC"
+
+################################################################################
+echo "== TRK-029: Model Registry endpoint/access =="
+################################################################################
+MR_SRC="source '$ROOT_DIR/lib/utils/colors.sh'; source '$ROOT_DIR/lib/functions/model-registry.sh'"
+mr_resolve() {   # prints "rc|URL|AUTH|CA|NAME"
+    /bin/bash -c "$MR_SRC; resolve_model_registry_endpoint rhoai-model-registries </dev/null >/dev/null 2>&1; echo \"\$?|\$MODEL_REGISTRY_URL|\$MODEL_REGISTRY_AUTH|\$MODEL_REGISTRY_CA|\$MODEL_REGISTRY_NAME\"" 2>/dev/null
+}
+reset_state
+echo model-registry > "$WORK/state/mr-name"
+printf 'https-api=8443\n' > "$WORK/state/svc-ports"
+printf 'https-api=model-registry-https.apps.test\nhttp-api=model-registry-http.apps.test\n' > "$WORK/state/routes"
+GOT=$(mr_resolve)
+expect "registry: https-api + Route -> Route URL, token, workbench CA" "$([ "$GOT" = "0|https://model-registry-https.apps.test|token|/etc/pki/tls/custom-certs/ca-bundle.crt|model-registry" ]; echo $?)" "got: $GOT"
+
+reset_state
+echo model-registry > "$WORK/state/mr-name"
+printf 'https-api=8443\n' > "$WORK/state/svc-ports"
+GOT=$(mr_resolve)
+expect "registry: https-api, no Route -> .svc:8443 + service CA" "$([ "$GOT" = "0|https://model-registry.rhoai-model-registries.svc:8443|token|/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt|model-registry" ]; echo $?)" "got: $GOT"
+
+reset_state
+echo model-registry > "$WORK/state/mr-name"
+printf 'http-api=8080\n' > "$WORK/state/svc-ports"
+GOT=$(mr_resolve)
+expect "registry: http-api only -> http .svc:8080, AUTH=none" "$([ "$GOT" = "0|http://model-registry.rhoai-model-registries.svc:8080|none||model-registry" ]; echo $?)" "got: $GOT"
+
+reset_state
+GOT=$(mr_resolve)
+expect "registry: no registry -> rc 1, vars empty" "$([ "$GOT" = "1||||" ]; echo $?)" "got: $GOT"
+
+reset_state
+echo "role.rbac.authorization.k8s.io/registry-user-model-registry" > "$WORK/state/roles"
+run /bin/bash -c "$MR_SRC; grant_model_registry_access pipeline-demo model-registry rhoai-model-registries"
+APPLIED=$(cat "$WORK/state/applied" 2>/dev/null)
+expect "registry grant: RoleBinding rendered for the project group" "$([ "$RC" -eq 0 ] && printf '%s' "$APPLIED" | grep -q 'name: model-registry-pipeline-demo-sa-access' && printf '%s' "$APPLIED" | grep -q 'system:serviceaccounts:pipeline-demo' && printf '%s' "$APPLIED" | grep -q 'rhoai-toolkit/registry-access-for: pipeline-demo' && printf '%s' "$APPLIED" | grep -q 'name: registry-user-model-registry' && ! printf '%s' "$APPLIED" | grep -q '\${'; echo $?)" "rc=$RC $OUT $APPLIED"
+
+reset_state
+run /bin/bash -c "$MR_SRC; grant_model_registry_access pipeline-demo model-registry rhoai-model-registries"
+expect "registry grant: no Role -> rc 1, 'Manage permissions' hint" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'Manage permissions' && [ ! -s "$WORK/state/applied" ]; echo $?)" "rc=$RC $OUT"
+
+# --- pipeline-demo deploy.sh wiring ---------------------------------------------
+reset_state
+run /bin/bash "$ROOT_DIR/demo/pipeline-demo/deploy.sh" --delete -n trk-ns
+expect "pipeline-demo --delete: removes registry RoleBinding by label" "$([ "$RC" -eq 0 ] && grep -qF 'delete rolebinding -n rhoai-model-registries -l rhoai-toolkit/registry-access-for=trk-ns' "$STUB_LOG"; echo $?)" "rc=$RC $OUT"
+PD_DEPLOY="$ROOT_DIR/demo/pipeline-demo/deploy.sh"
+expect "pipeline-demo deploy.sh: no hardcoded svc:8080 registry URL" "$(grep -q 'svc:8080' "$PD_DEPLOY"; [ $? -ne 0 ]; echo $?)"
+expect "pipeline-demo deploy.sh: grants registry access" "$(grep -q 'grant_model_registry_access' "$PD_DEPLOY"; echo $?)"
+expect "pipeline-demo deploy.sh: compiles KFP without a registry URL baked in" "$(grep -q 'env -u MODEL_REGISTRY_URL' "$PD_DEPLOY"; echo $?)"
+
+# --- KFP pipeline YAML parity: compiled YAML must embed the current source -------
+PD_YAML="$ROOT_DIR/demo/pipeline-demo/loan-pipeline.yaml"
+PD_PY="$ROOT_DIR/demo/pipeline-demo/pipeline-kfp.py"
+if [ -n "$REAL_YQ" ]; then
+    "$REAL_YQ" -o json "$PD_YAML" > "$WORK/loan-pipeline.json" 2>/dev/null
+    PARITY=$(python3 -I - "$PD_PY" "$WORK/loan-pipeline.json" <<'PYEOF' 2>&1
+import ast, json, sys
+src = open(sys.argv[1]).read()
+doc = json.load(open(sys.argv[2]))
+tree = ast.parse(src)
+funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+lines = src.splitlines()
+pre = "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import *\n\n"
+bad = []
+execs = doc["deploymentSpec"]["executors"]
+for ex, fn in (("exec-data-prep", "data_prep"), ("exec-train-model", "train_model"),
+               ("exec-evaluate-model", "evaluate_model"), ("exec-register-model", "register_model")):
+    node = funcs[fn]
+    body = "\n".join(lines[node.lineno - 1:node.end_lineno])
+    want = pre + body + "\n\n"  # KFP appends the source's own newline plus one more
+    got = execs[ex]["container"]["command"][-1]  # embedded source: last command element (index 6)
+    if got != want:
+        bad.append(ex)
+default = doc["root"]["inputDefinitions"]["parameters"]["registry_url"].get("defaultValue")
+if default != "":
+    bad.append("registry_url default=%r" % (default,))
+print("MISMATCH " + ",".join(bad) if bad else "OK")
+PYEOF
+)
+    expect "loan-pipeline.yaml embeds current pipeline-kfp.py components; registry_url default empty" "$([ "$PARITY" = "OK" ]; echo $?)" "$PARITY"
+else
+    skip "loan-pipeline.yaml parity (mikefarah yq v4 not installed)"
+fi
+
+# --- Elyra 04-register notebook --------------------------------------------------
+NB04="$ROOT_DIR/demo/pipeline-demo/pipeline-elyra/04-register.ipynb"
+NBCHK=$(python3 -I -c "
+import json, ast, sys
+nb = json.load(open(sys.argv[1]))
+for c in nb['cells']:
+    if c['cell_type'] == 'code':
+        ast.parse(''.join(c['source']))
+print('ok', nb['nbformat'], nb['nbformat_minor'])
+" "$NB04" 2>&1)
+expect "04-register.ipynb: valid JSON, code cells parse (nbformat 4.4)" "$([ "$NBCHK" = "ok 4 4" ]; echo $?)" "$NBCHK"
+expect "04-register.ipynb: no hardcoded registry host/port" "$(grep -q ':8080\|team-models' "$NB04"; [ $? -ne 0 ]; echo $?)"
+expect "04-register.ipynb: Bearer auth and raise_for_status" "$(grep -q 'raise_for_status' "$NB04" && grep -q 'Authorization' "$NB04"; echo $?)"
+
+# --- model catalog: catalog_add_from_registry -------------------------------------
+cat > "$WORK/bin/curl" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$STUB_STATE/curl.log"
+cat "$STUB_STATE/curl-body" 2>/dev/null
+printf '\n%s\n' "$(cat "$STUB_STATE/curl-code" 2>/dev/null || echo 200)"
+EOF
+chmod +x "$WORK/bin/curl"
+catalog_registry_setup() {
+    reset_state
+    echo model-registry > "$WORK/state/mr-name"
+    printf 'https-api=8443\n' > "$WORK/state/svc-ports"
+    printf 'https-api=model-registry-https.apps.test\n' > "$WORK/state/routes"
+    echo '{"items":[]}' > "$WORK/state/curl-body"
+}
+CAT_RUN="source '$ROOT_DIR/lib/functions/model-catalog.sh'; catalog_add_from_registry"
+catalog_registry_setup
+echo tok-abc > "$WORK/state/whoami-token"
+run /bin/bash -c "$CAT_RUN"
+expect "catalog registry: Route URL + Bearer token used, rc 0" "$([ "$RC" -eq 0 ] && grep -qF 'https://model-registry-https.apps.test/api/model_registry/v1alpha3/registered_models' "$WORK/state/curl.log" && grep -qF 'Authorization: Bearer tok-abc' "$WORK/state/curl.log"; echo $?)" "rc=$RC $OUT"
+
+catalog_registry_setup
+run /bin/bash -c "$CAT_RUN"
+expect "catalog registry: empty token -> rc 1, no curl call" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'oc whoami -t' && [ ! -f "$WORK/state/curl.log" ]; echo $?)" "rc=$RC $OUT"
+
+catalog_registry_setup
+echo tok-abc > "$WORK/state/whoami-token"
+echo 403 > "$WORK/state/curl-code"
+run /bin/bash -c "$CAT_RUN"
+expect "catalog registry: HTTP 403 -> rc 1, registry-user hint" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'registry-user'; echo $?)" "rc=$RC $OUT"
+
+################################################################################
+echo
+echo "== pipeline-demo: DSPA upload + first run =="
+################################################################################
+mkdir -p "$WORK/bin-pipe"
+cat > "$WORK/bin-pipe/curl" <<'EOF'
+#!/bin/bash
+# Stub curl for the DSPA REST API: canned JSON by URL, argv log in api.log
+S="$STUB_STATE"
+printf '%s\n' "$*" >> "$S/api.log"
+method=GET; url=""; prev=""; has_o=0
+for a in "$@"; do
+    case "$prev" in
+        -X) method="$a" ;;
+        -d) printf '%s' "$a" > "$S/run-body.json" ;;
+    esac
+    [ "$a" = "-o" ] && has_o=1
+    prev="$a"; url="$a"
+done
+if [ "$has_o" -eq 1 ]; then printf '200'; exit 0; fi
+case "$method $url" in
+    *healthz*) body='{}' ;;
+    "POST "*/pipelines/upload*) body=$(cat "$S/upload.json") ;;
+    "GET "*/versions*) body=$(cat "$S/versions.json") ;;
+    "GET "*/pipelines\?*) body=$(cat "$S/pipelines.json") ;;
+    "GET "*/runs*) body=$(cat "$S/runs.json") ;;
+    "POST "*/runs) body=$(cat "$S/runcreate.json") ;;
+    *) body='{}' ;;
+esac
+printf '%s\n%s\n' "$body" "200"
+EOF
+chmod +x "$WORK/bin-pipe/curl"
+
+PD_FN="$WORK/pd-fn.sh"
+sed -n '/^pipeline_demo_autostart()/,/^}/p' "$ROOT_DIR/demo/pipeline-demo/deploy.sh" > "$PD_FN"
+expect "extracted pipeline_demo_autostart" "$([ -s "$PD_FN" ]; echo $?)"
+
+# pd_setup <pipelines-json> <runs-json> [s3-access-key] [s3-secret]
+pd_setup() {
+    reset_state
+    echo "dspa.apps.test" > "$WORK/state/routes"
+    echo tok-abc > "$WORK/state/whoami-token"
+    printf '%s' "$1" > "$WORK/state/pipelines.json"
+    printf '%s' "$2" > "$WORK/state/runs.json"
+    echo '{"pipeline_versions":[{"pipeline_version_id":"v-old","created_at":"2026-01-01T00:00:00Z"},{"pipeline_version_id":"v-new","created_at":"2026-02-01T00:00:00Z"}]}' > "$WORK/state/versions.json"
+    echo '{"pipeline_id":"p-new"}' > "$WORK/state/upload.json"
+    echo '{"run_id":"r-1","state":"PENDING"}' > "$WORK/state/runcreate.json"
+    jq -n --arg a "$(printf '%s' "${3:-admin}" | base64 | tr -d '\n')" --arg s "$(printf '%s' "${4:-admin123}" | base64 | tr -d '\n')" \
+        '{items:[{metadata:{name:"pipelines-s3-credentials"},data:{AWS_ACCESS_KEY_ID:$a,AWS_SECRET_ACCESS_KEY:$s}}]}' > "$WORK/state/secrets.json"
+}
+# pd_run [DO_RUN]
+pd_run() {
+    run /bin/bash -c "PATH='$WORK/bin-pipe':\$PATH; source '$ROOT_DIR/lib/utils/colors.sh'; source '$ROOT_DIR/lib/functions/pipeline-server.sh'; source '$PD_FN'; NAMESPACE=t-ns SCRIPT_DIR='$ROOT_DIR/demo/pipeline-demo' S3_EP=http://s3.test:8333 MODEL_REGISTRY_URL=https://reg.test:8443 DO_RUN=${1:-true}; PIPELINE_RESULT=''; pipeline_demo_autostart; rc=\$?; echo \"RESULT=\$PIPELINE_RESULT\"; exit \$rc"
+}
+PD_EXISTING='{"pipelines":[{"pipeline_id":"p-exist","name":"loan-approval-training","display_name":"loan-approval-training"}]}'
+PD_NONE='{"pipelines":[]}'
+
+pd_setup "$PD_EXISTING" '{"runs":[]}'
+pd_run
+expect "pipeline-demo: existing pipeline -> no upload POST" "$([ "$RC" -eq 0 ] && ! grep -q 'pipelines/upload' "$WORK/state/api.log"; echo $?)" "rc=$RC $OUT"
+
+pd_setup "$PD_NONE" '{"runs":[]}'
+pd_run
+expect "pipeline-demo: missing pipeline -> POST upload with uploadfile and name" "$([ "$RC" -eq 0 ] && grep -q 'POST' "$WORK/state/api.log" && grep -q 'pipelines/upload?name=loan-approval-training' "$WORK/state/api.log" && grep -q 'uploadfile=@.*loan-pipeline.yaml' "$WORK/state/api.log"; echo $?)" "rc=$RC $OUT"
+expect "pipeline-demo: run uses the pipeline just uploaded and its newest version" "$(jq -e '.pipeline_version_reference.pipeline_id=="p-new" and .pipeline_version_reference.pipeline_version_id=="v-new"' "$WORK/state/run-body.json" >/dev/null 2>&1; echo $?)" "$(cat "$WORK/state/run-body.json" 2>/dev/null)"
+
+pd_setup "$PD_EXISTING" '{"runs":[{"run_id":"r-old","pipeline_version_reference":{"pipeline_id":"p-exist"}}]}'
+pd_run
+expect "pipeline-demo: existing run -> no POST /runs" "$([ "$RC" -eq 0 ] && [ ! -f "$WORK/state/run-body.json" ] && printf '%s' "$OUT" | grep -q 'already exists'; echo $?)" "rc=$RC $OUT"
+
+pd_setup "$PD_EXISTING" '{"runs":[]}'
+pd_run
+expect "pipeline-demo: run body has version reference, registry_url and s3_endpoint" "$(jq -e '.pipeline_version_reference.pipeline_id=="p-exist" and .runtime_config.parameters.registry_url=="https://reg.test:8443" and .runtime_config.parameters.s3_endpoint=="http://s3.test:8333" and .runtime_config.parameters.model_name=="loan-approval-kfp" and .runtime_config.parameters.s3_bucket=="models"' "$WORK/state/run-body.json" >/dev/null 2>&1; echo $?)" "$(cat "$WORK/state/run-body.json" 2>/dev/null)"
+expect "pipeline-demo: run never logs the bearer token" "$(printf '%s' "$OUT" | grep -q 'tok-abc'; [ $? -ne 0 ]; echo $?)"
+
+pd_setup "$PD_EXISTING" '{"runs":[]}'
+pd_run false
+expect "pipeline-demo: DO_RUN=false -> no POST /runs" "$([ "$RC" -eq 0 ] && [ ! -f "$WORK/state/run-body.json" ] && printf '%s' "$OUT" | grep -q 'run not started'; echo $?)" "rc=$RC $OUT"
+run /bin/bash "$ROOT_DIR/demo/pipeline-demo/deploy.sh" -h
+expect "pipeline-demo deploy.sh: -h documents --no-run and --no-pipeline" "$([ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q -e '--no-run' && printf '%s' "$OUT" | grep -q -e '--no-pipeline'; echo $?)" "rc=$RC $OUT"
+
+pd_setup "$PD_EXISTING" '{"runs":[]}'
+rm -f "$WORK/state/whoami-token"
+pd_run
+expect "pipeline-demo: empty token -> warning, rc 0, no API call" "$([ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'oc whoami -t' && [ ! -f "$WORK/state/api.log" ]; echo $?)" "rc=$RC $OUT"
+
+pd_setup "$PD_EXISTING" '{"runs":[]}' custom-user custom-pass
+pd_run
+expect "pipeline-demo: non-default S3 credentials -> run skipped, no secrets printed" "$([ "$RC" -eq 0 ] && [ ! -f "$WORK/state/run-body.json" ] && printf '%s' "$OUT" | grep -q 'not the demo defaults' && ! printf '%s' "$OUT" | grep -q 'custom-pass'; echo $?)" "rc=$RC $OUT"
+
+################################################################################
+echo
+echo "== deploy-maas-model.sh: hardware profile ensure + annotate =="
+################################################################################
+# idx <pattern>: first line number in the stub log matching a fixed string
+log_idx() { grep -nF -- "$1" "$STUB_LOG" | head -1 | cut -d: -f1; }
+reset_state
+run /bin/bash "$ROOT_DIR/scripts/deploy-maas-model.sh" --model simulator -n hwp-test
+I_ENS=$(log_idx "hardware-profile-default.yaml")
+I_APPLY=$(log_idx "apply -k")
+I_ANN=$(log_idx "annotate llminferenceservice simulator -n hwp-test opendatahub.io/hardware-profile-resource-version=888")
+expect "deploy-maas-model: missing default-profile is created before apply -k" "$([ "$RC" -eq 0 ] && [ -n "$I_ENS" ] && [ -n "$I_APPLY" ] && [ "$I_ENS" -lt "$I_APPLY" ] && grep -q 'name: default-profile' "$WORK/state/applied"; echo $?)" "rc=$RC ens=$I_ENS apply=$I_APPLY $(tail -5 <<<"$OUT")"
+expect "deploy-maas-model: resource-version annotation set after apply -k" "$([ -n "$I_ANN" ] && [ -n "$I_APPLY" ] && [ "$I_ANN" -gt "$I_APPLY" ]; echo $?)" "ann=$I_ANN apply=$I_APPLY"
+
+reset_state
+echo 777 > "$WORK/state/hwp"
+run /bin/bash "$ROOT_DIR/scripts/deploy-maas-model.sh" --model qwen3-8b -n hwp-test
+expect "deploy-maas-model: existing gpu-profile is not re-applied; its RV is annotated" "$([ "$RC" -eq 0 ] && ! grep -q 'hardware-profile-gpu.yaml' "$STUB_LOG" && grep -qF 'annotate llminferenceservice qwen3-8b -n hwp-test opendatahub.io/hardware-profile-resource-version=777' "$STUB_LOG"; echo $?)" "rc=$RC $(tail -5 <<<"$OUT")"
+
+################################################################################
+echo
+echo "== hardware profile guards =="
+################################################################################
+HWP_BAD=$(grep -rnE 'hardware-profile-name:[[:space:]]*"?nvidia-gpu"?[[:space:]]*$' "$ROOT_DIR/lib" "$ROOT_DIR/demo" "$ROOT_DIR/scripts" 2>/dev/null)
+expect "no manifest references the nonexistent hardware profile nvidia-gpu" "$([ -z "$HWP_BAD" ]; echo $?)" "$HWP_BAD"
+
+# Every InferenceService / LLMInferenceService manifest carries hardware-profile-name (or a HW_* placeholder)
+HWP_MISSING=""
+while IFS= read -r f; do
+    case "$f" in
+        */demo/dra-gpu-demo/*|*/demo/lemonade-trustyai-demo/*|*/demo/agentic-platform-demo/deploy/07-guardrails.yaml) continue ;;
+    esac
+    grep -qE 'hardware-profile-name|HW_ANNOTATIONS|HW_PROFILE_ANNOTATIONS' "$f" || HWP_MISSING="$HWP_MISSING ${f#$ROOT_DIR/}"
+done < <(grep -rlE '^kind: (LLM)?InferenceService[[:space:]]*$' "$ROOT_DIR/lib/manifests" "$ROOT_DIR/demo" --include='*.yaml' --include='*.tmpl' --include='*.yml' 2>/dev/null)
+expect "every ISVC/LLMISVC manifest sets hardware-profile-name (or a HW_* placeholder)" "$([ -z "$HWP_MISSING" ]; echo $?)" "missing:$HWP_MISSING"
+
+# CPU models use default-profile, never a GPU profile
+HWP_CPU_BAD=""
+MAAS_MODELS=lib/manifests/maas/models
+for f in demo/autorag-demo/manifests/bge-m3-embedding.yaml \
+         demo/university-safeguard-demo/manifests/hap-detector-inferenceservice.yaml \
+         demo/financial-loan-demo/manifests/predictive-inferenceservice.yaml.tmpl \
+         lib/manifests/guardrails/internal-model-llmisvc.yaml \
+         "$MAAS_MODELS"/simulator/llm/model.yaml \
+         "$MAAS_MODELS"/simulator-disconnected/llm/model.yaml \
+         "$MAAS_MODELS"/qwen3-06b/llm/model.yaml; do
+    grep -q 'hardware-profile-name: default-profile' "$ROOT_DIR/$f" && ! grep -q 'gpu-profile' "$ROOT_DIR/$f" || HWP_CPU_BAD="$HWP_CPU_BAD $f"
+done
+expect "CPU model manifests use default-profile and never gpu-profile" "$([ -z "$HWP_CPU_BAD" ]; echo $?)" "bad:$HWP_CPU_BAD"
+
+# GPU MaaS models use gpu-profile with the scheduling/resources the webhook would add
+HWP_GPU_BAD=""
+for m in qwen3-8b gemma gpt-oss-20b granite-tiny-gpu; do
+    f="$ROOT_DIR/lib/manifests/maas/models/$m/llm/model.yaml"
+    grep -q 'hardware-profile-name: gpu-profile' "$f" && grep -q 'nvidia.com/gpu.present: "true"' "$f" || HWP_GPU_BAD="$HWP_GPU_BAD $m"
+done
+expect "GPU MaaS models use gpu-profile with nodeSelector nvidia.com/gpu.present" "$([ -z "$HWP_GPU_BAD" ]; echo $?)" "bad:$HWP_GPU_BAD"
+
+# Callers that render a ${HW_PROFILE_RV} manifest must list it in the explicit envsubst variable list
+HWP_ENV_BAD=""
+for f in demo/autorag-demo/deploy.sh lib/functions/university-safeguard.sh demo/financial-loan-demo/deploy.sh \
+         lib/functions/rhoai.sh demo/setup-demo-model.sh scripts/deploy-qwen3-4b-with-tools.sh \
+         demo/lib/coding-agents/coding-agents.sh; do
+    grep -qE "'[^']*\\\$\{HW_PROFILE_RV\}[^']*'" "$ROOT_DIR/$f" || HWP_ENV_BAD="$HWP_ENV_BAD $f"
+done
+expect "envsubst variable lists of edited callers include \${HW_PROFILE_RV}" "$([ -z "$HWP_ENV_BAD" ]; echo $?)" "bad:$HWP_ENV_BAD"
+
+# Rendered manifests keep no unsubstituted \${HW_PROFILE_RV}
+HWP_RENDER_BAD=""
+for f in demo/autorag-demo/manifests/bge-m3-embedding.yaml demo/university-safeguard-demo/manifests/hap-detector-inferenceservice.yaml \
+         lib/manifests/guardrails/internal-model-llmisvc.yaml lib/manifests/model-deploy-tools/qwen3-4b-tools-llmisvc.yaml.tmpl; do
+    out=$(NAMESPACE=t-ns HW_PROFILE_RV=42 envsubst '${NAMESPACE} ${HW_PROFILE_RV}' < "$ROOT_DIR/$f")
+    printf '%s' "$out" | grep -q 'hardware-profile-resource-version: "42"' && ! printf '%s' "$out" | grep -qF '${HW_PROFILE_RV}' || HWP_RENDER_BAD="$HWP_RENDER_BAD $f"
+done
+expect "templated models render the resource-version annotation" "$([ -z "$HWP_RENDER_BAD" ]; echo $?)" "bad:$HWP_RENDER_BAD"
+
+# ensure_hardware_profile: skips an existing profile, applies the matching manifest when missing, refuses unknown names
+HWP_SRC="source '$ROOT_DIR/lib/utils/colors.sh'; source '$ROOT_DIR/lib/functions/hardware-profile.sh'"
+reset_state; echo 5 > "$WORK/state/hwp"
+run /bin/bash -c "$HWP_SRC; ensure_hardware_profile default-profile"
+expect "ensure_hardware_profile: existing profile -> rc 0, nothing applied" "$([ "$RC" -eq 0 ] && ! grep -q 'apply' "$STUB_LOG"; echo $?)" "rc=$RC"
+reset_state
+run /bin/bash -c "$HWP_SRC; ensure_hardware_profile gpu-profile"
+expect "ensure_hardware_profile: missing gpu-profile -> hardware-profile-gpu.yaml applied" "$([ "$RC" -eq 0 ] && grep -q 'hardware-profile-gpu.yaml' "$STUB_LOG"; echo $?)" "rc=$RC $OUT"
+reset_state
+run /bin/bash -c "$HWP_SRC; ensure_hardware_profile nvidia-gpu"
+expect "ensure_hardware_profile: unknown profile -> rc 1" "$([ "$RC" -eq 1 ]; echo $?)" "rc=$RC $OUT"
+reset_state; echo 5 > "$WORK/state/hwp"
+run /bin/bash -c "$HWP_SRC; resolve_model_hardware_profile cpu t-ns; echo \"\$HW_PROFILE_NAME \$HW_PROFILE_NS \$HW_PROFILE_RV\""
+expect "resolve_model_hardware_profile cpu -> default-profile coordinates exported" "$(printf '%s' "$OUT" | tail -1 | grep -qx 'default-profile redhat-ods-applications 5'; echo $?)" "rc=$RC $OUT"
+
+echo "== TRK-036: dcgm-exporter 4.9 metric rename =="
+MAN="$ROOT_DIR/lib/manifests"
+DCGM_DASH="$MAN/dashboards/dcgm-exporter-dashboard.json $MAN/grafana/nvidia-dcgm-dashboard.json $MAN/grafana/nim-dashboard.json"
+ALL_DASH=$(ls "$MAN"/dashboards/*.json "$MAN"/grafana/*.json)
+
+# 1: every dashboard JSON (and the unpin patch) parses; the pin template renders valid JSON
+JSON_BAD=""
+for f in $ALL_DASH "$MAN/operators/dcgm-exporter-unpin-patch.json"; do jq empty "$f" >/dev/null 2>&1 || JSON_BAD="$JSON_BAD $f"; done
+RENDERED=$(DCGM_EXPORTER_PIN_REPOSITORY=r DCGM_EXPORTER_PIN_IMAGE=i DCGM_EXPORTER_PIN_VERSION=v \
+    envsubst '${DCGM_EXPORTER_PIN_REPOSITORY} ${DCGM_EXPORTER_PIN_IMAGE} ${DCGM_EXPORTER_PIN_VERSION}' < "$MAN/operators/dcgm-exporter-pin-patch.json.tmpl")
+printf '%s' "$RENDERED" | jq -e '.spec.dcgmExporter | .repository and .image and .version' >/dev/null 2>&1 || JSON_BAD="$JSON_BAD pin-template"
+expect "dashboard JSON and dcgm patch files are valid" "$([ -z "$JSON_BAD" ]; echo $?)" "bad:$JSON_BAD"
+
+# Every expr/query/definition string in a dashboard
+dash_strings() { jq -r '.. | objects | (.expr?, .query?, .definition?) | strings' "$@" 2>/dev/null; }
+
+# 2: rename guard: any string with an old DCGM name also carries the mapped new name
+DCGM_PAIRS="DEV_GPU_UTIL:DEV_GPU_UTIL_RATIO DEV_MEM_COPY_UTIL:DEV_MEMORY_UTIL_RATIO DEV_GPU_TEMP:DEV_GPU_TEMP_CELSIUS DEV_FB_USED:DEV_FB_USED_BYTES DEV_FB_FREE:DEV_FB_FREE_BYTES DEV_POWER_USAGE:DEV_BOARD_POWER_WATTS DEV_SM_CLOCK:DEV_SM_CLOCK_HERTZ DEV_MEM_CLOCK:DEV_MEMORY_CLOCK_HERTZ PROF_GR_ENGINE_ACTIVE:PROF_GR_ENGINE_UTIL_RATIO PROF_PIPE_TENSOR_ACTIVE:PROF_TENSOR_UTIL_RATIO PROF_DRAM_ACTIVE:PROF_DRAM_UTIL_RATIO DEV_TOTAL_ENERGY_CONSUMPTION:DEV_GPU_ENERGY_JOULES_TOTAL DEV_FB_TOTAL:DEV_FB_CAPACITY_BYTES"
+RENAME_BAD=""
+for f in $ALL_DASH; do
+    dash_strings "$f" > "$WORK/dash-strings.txt"
+    for pair in $DCGM_PAIRS; do
+        old="DCGM_FI_${pair%%:*}"; new="DCGM_FI_${pair##*:}"
+        while IFS= read -r str; do
+            [ -z "$str" ] && continue
+            if printf '%s' "$str" | grep -Eq "(^|[^A-Za-z0-9_])${old}(\$|[^A-Za-z0-9_])"; then
+                printf '%s' "$str" | grep -Eq "(^|[^A-Za-z0-9_])${new}(\$|[^A-Za-z0-9_])" || RENAME_BAD="$RENAME_BAD $(basename "$f"):$old"
+            fi
+        done < "$WORK/dash-strings.txt"
+    done
+done
+expect "dashboards: every old DCGM metric name has its renamed counterpart" "$([ -z "$RENAME_BAD" ]; echo $?)" "bad:$RENAME_BAD"
+
+# 3: scaling guard (new names are ratios / bytes / hertz; panels keep their old units)
+SCALE_BAD=""
+for f in $DCGM_DASH; do
+    dash_strings "$f" > "$WORK/dash-strings.txt"
+    while IFS= read -r str; do
+        case "$str" in label_values\(*) continue ;; esac  # template variables list label values, no scaling
+        case "$str" in
+            *DCGM_FI_DEV_GPU_UTIL_RATIO*|*DCGM_FI_DEV_MEMORY_UTIL_RATIO*) printf '%s' "$str" | grep -qF '* 100' || SCALE_BAD="$SCALE_BAD util:$(basename "$f")" ;;
+        esac
+        case "$str" in
+            *DCGM_FI_DEV_SM_CLOCK\{*) printf '%s' "$str" | grep -qF '* 1000000' || SCALE_BAD="$SCALE_BAD smclock:$(basename "$f")" ;;
+        esac
+    done < "$WORK/dash-strings.txt"
+done
+for f in "$MAN/dashboards/dcgm-exporter-dashboard.json" "$MAN/grafana/nvidia-dcgm-dashboard.json"; do
+    dash_strings "$f" | grep 'DCGM_FI_DEV_FB_USED_BYTES' | grep -qF '/ 1048576' || SCALE_BAD="$SCALE_BAD fb:$(basename "$f")"
+done
+expect "dashboards: ratio, hertz and bytes names are scaled to the panel unit" "$([ -z "$SCALE_BAD" ]; echo $?)" "bad:$SCALE_BAD"
+
+# Stub oc for the dcgm library: ClusterPolicy / CSV state in $STUB_STATE
+mkdir -p "$WORK/bin-dcgm"
+cat > "$WORK/bin-dcgm/oc" <<'STUBEOF'
+#!/bin/bash
+S="$STUB_STATE"
+printf '%s\n' "$*" >> "$STUB_LOG"
+case "$1 $2" in
+    "whoami "*) echo admin; exit 0 ;;
+    "get csv") cat "$S/gpu-csv.json" 2>/dev/null; exit 0 ;;
+    "get clusterpolicies.nvidia.com")
+        if [ "$3" = "-o" ]; then cat "$S/cp-names" 2>/dev/null; else cat "$S/cp-dcgm" 2>/dev/null; fi
+        exit 0 ;;
+    "get gpuclusters.nvidia.com") cat "$S/gc-names" 2>/dev/null; exit 0 ;;
+    "patch clusterpolicies.nvidia.com")
+        pf=""; prev=""
+        for a in "$@"; do [ "$prev" = "--patch-file" ] && pf="$a"; prev="$a"; done
+        cp "$pf" "$S/patch-body"
+        jq -r '[.spec.dcgmExporter.repository, .spec.dcgmExporter.image, .spec.dcgmExporter.version] | map(. // "") | join("|")' "$pf" > "$S/cp-dcgm"
+        echo "clusterpolicy.nvidia.com/$3 patched"; exit 0 ;;
+esac
+exit 0
+STUBEOF
+chmod +x "$WORK/bin-dcgm/oc"
+
+DCGM_NEW_IMG="nvcr.io/nvidia/k8s/dcgm-exporter:4.7.0-4.9.0-distroless@sha256:abc"
+DCGM_OLD_IMG="nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless"
+dcgm_state() {  # <csv dcgm image> <override repo|image|version> [cp name, empty = no ClusterPolicy]
+    reset_state
+    jq -n --arg img "$1" '{items:[{metadata:{name:"gpu-operator-certified.v26.7.3"},spec:{version:"26.7.3",relatedImages:[{name:"dcgm-exporter-image",image:$img}]}}]}' > "$WORK/state/gpu-csv.json"
+    printf '%s' "$2" > "$WORK/state/cp-dcgm"
+    if [ -n "${3:-}" ]; then printf '%s\n' "$3" > "$WORK/state/cp-names"; else : > "$WORK/state/cp-names"; fi
+    : > "$WORK/state/gc-names"
+}
+dcgm_fix() { run env PATH="$WORK/bin-dcgm:$PATH" /bin/bash "$ROOT_DIR/scripts/fix-dcgm-exporter-metrics.sh" "$@"; }
+dcgm_patches() { grep -c '^patch ' "$STUB_LOG" 2>/dev/null || true; }
+DCGM_LIB="source '$ROOT_DIR/lib/utils/colors.sh'; source '$ROOT_DIR/lib/functions/dcgm-exporter.sh'"
+
+# 4: exporter version parsing
+run /bin/bash -c "$DCGM_LIB; dcgm_exporter_version_from_image '$DCGM_NEW_IMG'; dcgm_exporter_version_from_image '$DCGM_OLD_IMG'; dcgm_ver_ge 4.9.0 4.9.0 && echo ge-eq; dcgm_ver_ge 4.8.4 4.9.0 || echo lt"
+expect "dcgm: exporter version parsed from digest and plain tags, ver_ge compares" "$([ "$OUT" = "$(printf '4.9.0\n4.8.4\nge-eq\nlt')" ]; echo $?)" "$OUT"
+
+# 5: apply on a 4.9 operator default with no override -> exactly one patch with the three fields
+dcgm_state "$DCGM_NEW_IMG" "||" gpu-cluster-policy
+dcgm_fix
+expect "dcgm fix: 4.9 default, no override -> one patch, 3 fields, 'Pinned', rc 0" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 1 ] && printf '%s' "$OUT" | grep -q 'Pinned' && jq -e '.spec.dcgmExporter | .repository and .image and .version' "$WORK/state/patch-body" >/dev/null; echo $?)" "rc=$RC $OUT"
+# 6: second apply is a no-op
+: > "$STUB_LOG"
+dcgm_fix
+expect "dcgm fix: second apply -> no patch, 'already pinned'" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'already pinned'; echo $?)" "rc=$RC $OUT"
+# 7: revert nulls the fields, a second revert is a no-op
+: > "$STUB_LOG"
+dcgm_fix --revert
+expect "dcgm fix --revert: patch nulls repository/image/version" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 1 ] && jq -e '.spec.dcgmExporter | .repository == null and .image == null and .version == null' "$WORK/state/patch-body" >/dev/null; echo $?)" "rc=$RC $OUT"
+: > "$STUB_LOG"
+dcgm_fix --revert
+expect "dcgm fix --revert twice: second is 'not pinned', no patch" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'not pinned'; echo $?)" "rc=$RC $OUT"
+
+# 8: no ClusterPolicy
+dcgm_state "$DCGM_NEW_IMG" "||" ""
+dcgm_fix
+expect "dcgm fix: no ClusterPolicy -> rc 0, no patch, message" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'No ClusterPolicy found'; echo $?)" "rc=$RC $OUT"
+
+# 9: operator default exporter below 4.9 -> not needed
+dcgm_state "$DCGM_OLD_IMG" "||" gpu-cluster-policy
+dcgm_fix
+expect "dcgm fix: default 4.8.4 -> 'not needed', no patch" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'not needed'; echo $?)" "rc=$RC $OUT"
+
+# 10: a custom override is kept unless --force
+dcgm_state "$DCGM_NEW_IMG" "example.test/dcgm|dcgm-exporter|5.0.0" gpu-cluster-policy
+dcgm_fix
+expect "dcgm fix: custom override -> skipped without --force" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'custom'; echo $?)" "rc=$RC $OUT"
+dcgm_fix --force
+expect "dcgm fix --force: custom override replaced" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 1 ]; echo $?)" "rc=$RC $OUT"
+
+# 11: installer hook is opt-in: warns only unless DCGM_EXPORTER_PIN=true
+dcgm_state "$DCGM_NEW_IMG" "||" gpu-cluster-policy
+run env -u DCGM_EXPORTER_PIN PATH="$WORK/bin-dcgm:$PATH" /bin/bash -c "$DCGM_LIB; ensure_dcgm_exporter_pin"
+expect "ensure_dcgm_exporter_pin (unset): no patch, warns with the fix command" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s' "$OUT" | grep -q 'fix-dcgm-exporter-metrics.sh' && printf '%s' "$OUT" | grep -q 'renames DCGM metrics'; echo $?)" "rc=$RC $OUT"
+run env DCGM_EXPORTER_PIN=false PATH="$WORK/bin-dcgm:$PATH" /bin/bash -c "$DCGM_LIB; ensure_dcgm_exporter_pin"
+expect "ensure_dcgm_exporter_pin (false): no patch" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ]; echo $?)" "rc=$RC $OUT"
+run env DCGM_EXPORTER_PIN=true PATH="$WORK/bin-dcgm:$PATH" /bin/bash -c "$DCGM_LIB; ensure_dcgm_exporter_pin"
+expect "ensure_dcgm_exporter_pin (DCGM_EXPORTER_PIN=true): pin patch applied" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 1 ]; echo $?)" "rc=$RC $OUT"
+
+# 12: --dry-run prints the rendered patch and does not patch
+dcgm_state "$DCGM_NEW_IMG" "||" gpu-cluster-policy
+dcgm_fix --dry-run
+expect "dcgm fix --dry-run: prints the JSON patch, no oc patch" "$([ "$RC" -eq 0 ] && [ "$(dcgm_patches)" = 0 ] && printf '%s\n' "$OUT" | grep '^{' | jq -e '.spec.dcgmExporter.version' >/dev/null; echo $?)" "rc=$RC $OUT"
+
+# 13: wiring guard: installers call the opt-in hook
+WIRE_BAD=""
+for f in lib/functions/install-common.sh lib/functions/operators.sh scripts/create-gpu-machineset.sh; do
+    grep -q 'ensure_dcgm_exporter_pin' "$ROOT_DIR/$f" || WIRE_BAD="$WIRE_BAD $f"
+done
+expect "GPU operator installers reference ensure_dcgm_exporter_pin" "$([ -z "$WIRE_BAD" ]; echo $?)" "bad:$WIRE_BAD"
+
+# 14: syntax and help
+SYN_BAD=""
+for f in lib/functions/dcgm-exporter.sh scripts/fix-dcgm-exporter-metrics.sh lib/functions/install-common.sh lib/functions/operators.sh scripts/create-gpu-machineset.sh; do
+    /bin/bash -n "$ROOT_DIR/$f" 2>/dev/null || SYN_BAD="$SYN_BAD $f"
+done
+run /bin/bash "$ROOT_DIR/scripts/fix-dcgm-exporter-metrics.sh" -h
+expect "dcgm scripts: bash -n clean, -h lists --revert --status --dry-run" "$([ -z "$SYN_BAD" ] && [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q -- '--revert' && printf '%s' "$OUT" | grep -q -- '--status' && printf '%s' "$OUT" | grep -q -- '--dry-run'; echo $?)" "bad:$SYN_BAD rc=$RC"
 
 ################################################################################
 echo

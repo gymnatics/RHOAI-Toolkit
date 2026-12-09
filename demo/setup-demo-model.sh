@@ -29,6 +29,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 if [ -f "$SCRIPT_DIR/lib/rhoai-detect.sh" ]; then
     source "$SCRIPT_DIR/lib/rhoai-detect.sh"
 fi
+HWP_LIB="$ROOT_DIR/lib/functions/hardware-profile.sh"
 
 print_header() {
     echo ""
@@ -432,10 +433,15 @@ print_header "Deploying Model with llm-d"
 print_step "Creating LLMInferenceService '$MODEL_NAME' in namespace '$PROJECT_NAME'..."
 echo ""
 
+# gpu-profile must exist (sourcing hardware-profile.sh re-sources colors.sh/common.sh, which is harmless here)
+source "$HWP_LIB"
+ensure_hardware_profile gpu-profile || print_warning "gpu-profile missing; the model may be rejected by the admission webhook"
+export HW_PROFILE_RV
+HW_PROFILE_RV="$(hardware_profile_rv gpu-profile)"
 export MODEL_NAME NAMESPACE="$PROJECT_NAME" AUTH_ANNOTATION="$AUTH_ENABLED" \
     DISPLAY_NAME="$MODEL_DISPLAY_NAME" MODEL_URI TOOL_PARSER \
     GPU_COUNT="1" MEMORY_LIMIT="16Gi" MEMORY_REQUEST="8Gi" CPU_LIMIT="4" CPU_REQUEST="2"
-envsubst '${MODEL_NAME} ${NAMESPACE} ${AUTH_ANNOTATION} ${DISPLAY_NAME} ${MODEL_URI} ${TOOL_PARSER} ${GPU_COUNT} ${MEMORY_LIMIT} ${MEMORY_REQUEST} ${CPU_LIMIT} ${CPU_REQUEST}' \
+envsubst '${MODEL_NAME} ${NAMESPACE} ${AUTH_ANNOTATION} ${DISPLAY_NAME} ${MODEL_URI} ${TOOL_PARSER} ${GPU_COUNT} ${MEMORY_LIMIT} ${MEMORY_REQUEST} ${CPU_LIMIT} ${CPU_REQUEST} ${HW_PROFILE_RV}' \
     < "$ROOT_DIR/lib/manifests/templates/llminferenceservice.yaml.tmpl" | oc apply -f -
 LLMISVC_APPLY_STATUS=$?
 unset NAMESPACE AUTH_ANNOTATION DISPLAY_NAME TOOL_PARSER GPU_COUNT MEMORY_LIMIT MEMORY_REQUEST CPU_LIMIT CPU_REQUEST

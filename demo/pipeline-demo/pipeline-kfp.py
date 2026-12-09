@@ -8,6 +8,8 @@ Usage:
     python pipeline-kfp.py --run        # Compile and submit to DSPA
 """
 
+import os
+
 from kfp import dsl, compiler
 from kfp.dsl import Input, Output, Dataset, Model, Metrics
 
@@ -158,30 +160,117 @@ def register_model(
     s3_uri = f"s3://{s3_bucket}/{s3_key}"
     print(f"Model uploaded to {s3_uri}")
 
-    if registry_url:
-        try:
-            resp = requests.post(
-                f"{registry_url}/api/model_registry/v1alpha3/registered_models",
-                json={"name": model_name, "description": "Loan approval classifier"},
-                verify=False,
-            )
-            model_id = resp.json().get("id", "unknown")
+    registry_url = (registry_url or "").rstrip("/")
+    if not registry_url:
+        print(
+            "Model Registry registration skipped: registry_url is empty. "
+            "Pass registry_url=<Route URL printed by demo/pipeline-demo/deploy.sh> "
+            "when starting the run."
+        )
+        return
 
-            requests.post(
-                f"{registry_url}/api/model_registry/v1alpha3/model_versions",
-                json={
-                    "name": model_version,
-                    "registeredModelId": model_id,
-                    "customProperties": {
-                        "s3_uri": {"string_value": s3_uri},
-                        "framework": {"string_value": "sklearn"},
-                    },
-                },
-                verify=False,
+    import tempfile
+    import certifi
+
+    sa_dir = "/var/run/secrets/kubernetes.io/serviceaccount"
+    headers = {"Content-Type": "application/json"}
+    verify = True
+    if registry_url.startswith("https://"):
+        # RHOAI 3.5: kube-rbac-proxy requires the pipeline ServiceAccount token
+        with open(f"{sa_dir}/token") as f:
+            headers["Authorization"] = "Bearer " + f.read().strip()
+        # Merge every CA bundle that exists in this pod (Route: cluster trusted CA,
+        # in-cluster .svc URL: service CA) into one file for requests.
+        ca_candidates = [
+            os.environ.get("MODEL_REGISTRY_CA", ""),
+            "/etc/pki/tls/custom-certs/ca-bundle.crt",
+            f"{sa_dir}/ca.crt",
+            f"{sa_dir}/service-ca.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            certifi.where(),
+        ]
+        merged = tempfile.NamedTemporaryFile(
+            mode="w", suffix=".pem", delete=False
+        )
+        for ca in ca_candidates:
+            if ca and os.path.exists(ca):
+                with open(ca) as f:
+                    merged.write(f.read() + "\n")
+        merged.close()
+        verify = merged.name if os.path.getsize(merged.name) > 0 else True
+    else:
+        import urllib3
+
+        urllib3.disable_warnings()  # legacy plain-HTTP registry, no auth
+
+    base = f"{registry_url}/api/model_registry/v1alpha3"
+
+    def call(method, url, **kw):
+        resp = requests.request(
+            method, url, headers=headers, verify=verify, timeout=30, **kw
+        )
+        resp.raise_for_status()
+        return resp
+
+    try:
+        # 1. Get or create the RegisteredModel
+        resp = call("GET", f"{base}/registered_models")
+        existing = [m for m in resp.json().get("items", []) if m.get("name") == model_name]
+        if existing:
+            model_id = existing[0]["id"]
+            print(f"RegisteredModel '{model_name}' already exists (id={model_id})")
+        else:
+            resp = call(
+                "POST",
+                f"{base}/registered_models",
+                json={"name": model_name, "description": "Loan approval classifier"},
             )
-            print(f"Registered in Model Registry: {model_name} v{model_version}")
-        except Exception as e:
-            print(f"Model Registry registration skipped: {e}")
+            model_id = resp.json()["id"]
+            print(f"Created RegisteredModel '{model_name}' (id={model_id})")
+
+        # 2. Skip if this version is already registered (re-runs are idempotent)
+        resp = call("GET", f"{base}/registered_models/{model_id}/versions")
+        if any(v.get("name") == model_version for v in resp.json().get("items", [])):
+            print(f"ModelVersion '{model_version}' already registered; nothing to do")
+            return
+
+        resp = call(
+            "POST",
+            f"{base}/model_versions",
+            json={
+                "name": model_version,
+                "registeredModelId": model_id,
+                "customProperties": {
+                    "s3_uri": {"metadataType": "MetadataStringValue", "string_value": s3_uri},
+                    "framework": {"metadataType": "MetadataStringValue", "string_value": "sklearn"},
+                },
+            },
+        )
+        version_id = resp.json()["id"]
+        print(f"Created ModelVersion '{model_version}' (id={version_id})")
+
+        # 3. ModelArtifact pointing at the S3 location
+        resp = call(
+            "POST",
+            f"{base}/model_versions/{version_id}/artifacts",
+            json={
+                "name": f"{model_name}-{model_version}",
+                "uri": s3_uri,
+                "modelFormatName": "sklearn",
+                "modelFormatVersion": "1.0",
+                "artifactType": "model-artifact",
+            },
+        )
+        print(f"Registered in Model Registry: {model_name} v{model_version} ({s3_uri})")
+    except requests.exceptions.HTTPError as e:
+        code = e.response.status_code if e.response is not None else None
+        if code in (401, 403):
+            raise RuntimeError(
+                f"Model Registry denied access (HTTP {code}). Grant this project's "
+                "ServiceAccounts access: re-run demo/pipeline-demo/deploy.sh, or in the "
+                "dashboard use Settings > AI registry settings > Manage permissions > Projects."
+            ) from e
+        raise
 
 
 @dsl.pipeline(
@@ -194,7 +283,7 @@ def loan_pipeline(
     model_version: str = "v1",
     s3_bucket: str = "models",
     s3_endpoint: str = "http://seaweedfs-s3.pipeline-demo.svc:8333",
-    registry_url: str = "http://model-registry.rhoai-model-registries.svc:8080",
+    registry_url: str = os.environ.get("MODEL_REGISTRY_URL", os.environ.get("REGISTRY_URL", "")),
 ):
     prep_task = data_prep(raw_data_path=raw_data_path)
 

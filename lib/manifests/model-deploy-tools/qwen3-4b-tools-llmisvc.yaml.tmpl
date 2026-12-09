@@ -7,6 +7,10 @@ metadata:
     kueue.x-k8s.io/queue-name: default
     opendatahub.io/dashboard: "true"
     opendatahub.io/genai-asset: "true"
+  annotations:
+    opendatahub.io/hardware-profile-name: gpu-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    opendatahub.io/hardware-profile-resource-version: "${HW_PROFILE_RV}"
 spec:
   replicas: 1
   model:
@@ -17,6 +21,8 @@ spec:
     gateway: {}
     scheduler: {}
   template:
+    nodeSelector:
+      nvidia.com/gpu.present: "true"
     tolerations:
     - key: nvidia.com/gpu
       operator: Exists

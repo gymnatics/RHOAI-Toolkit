@@ -9,6 +9,8 @@ metadata:
   annotations:
     security.opendatahub.io/enable-auth: "${AUTH_ENABLED}"
     openshift.io/display-name: "${MODEL_DISPLAY_NAME}"
+    opendatahub.io/hardware-profile-name: gpu-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
     # MaaS publishing annotations
     alpha.maas.opendatahub.io/published: "true"
     alpha.maas.opendatahub.io/tiers: '["free","premium","enterprise"]'
@@ -22,6 +24,9 @@ spec:
     gateway: {}
     scheduler: {}
   template:
+    # Same scheduling the gpu-profile webhook would add (the webhook then adds nothing and the pod does not roll).
+    nodeSelector:
+      nvidia.com/gpu.present: "true"
     containers:
     - name: main
       env:

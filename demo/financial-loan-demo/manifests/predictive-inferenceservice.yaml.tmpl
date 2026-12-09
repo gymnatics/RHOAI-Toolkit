@@ -6,7 +6,7 @@
 # The web app calls https://<name>-<namespace>.<apps-domain>/v2/models/<name>/infer (v2 protocol,
 # output predict_proba), so the service is exposed with an OpenShift Route.
 #
-# Rendered by deploy.sh with: NAMESPACE, SKLEARN_MODEL_NAME, S3_CONNECTION
+# Rendered by deploy.sh with: NAMESPACE, SKLEARN_MODEL_NAME, S3_CONNECTION, HW_PROFILE_RV (default-profile)
 # MLServer env per "Deploying models by using the MLServer runtime" (RHOAI Deploying models guide).
 apiVersion: serving.kserve.io/v1beta1
 kind: InferenceService
@@ -20,6 +20,9 @@ metadata:
   annotations:
     openshift.io/display-name: Microloan default-risk model
     serving.kserve.io/deploymentMode: RawDeployment
+    opendatahub.io/hardware-profile-name: default-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    opendatahub.io/hardware-profile-resource-version: "${HW_PROFILE_RV}"
 spec:
   predictor:
     model:

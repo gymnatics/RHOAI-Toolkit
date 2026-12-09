@@ -102,8 +102,11 @@ echo ""
 
 # Create the deployment
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export NAMESPACE
-envsubst '${NAMESPACE}' < "$SCRIPT_DIR/../lib/manifests/model-deploy-tools/qwen3-4b-tools-llmisvc.yaml.tmpl" | oc apply -f -
+source "$SCRIPT_DIR/../lib/functions/hardware-profile.sh"
+ensure_hardware_profile gpu-profile || print_warning "gpu-profile missing; the model may be rejected by the admission webhook"
+export NAMESPACE HW_PROFILE_RV
+HW_PROFILE_RV="$(hardware_profile_rv gpu-profile)"
+envsubst '${NAMESPACE} ${HW_PROFILE_RV}' < "$SCRIPT_DIR/../lib/manifests/model-deploy-tools/qwen3-4b-tools-llmisvc.yaml.tmpl" | oc apply -f -
 
 if [ $? -eq 0 ]; then
     print_success "Deployment created!"

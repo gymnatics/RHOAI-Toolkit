@@ -479,3 +479,138 @@ _show_pipeline_server_summary() {
     echo ""
 }
 
+
+################################################################################
+# DSPA REST API helpers (upload a pipeline, start a run)
+# Auth: the caller's `oc whoami -t` token (never printed). Route: ds-pipeline-<dspa>.
+# All helpers return 1 on failure with a message on stderr; stdout carries results.
+################################################################################
+
+# Echo the DSPA API base URL (https://<route host>) or return 1.
+# Usage: dspa_api_url <ns> [dspa=pipelines-definition]
+dspa_api_url() {
+    local ns="${1:?namespace required}" dspa="${2:-pipelines-definition}" host
+    host=$(oc get route "ds-pipeline-${dspa}" -n "$ns" -o jsonpath='{.spec.host}' 2>/dev/null || true)
+    if [ -z "$host" ]; then
+        echo "No Route ds-pipeline-${dspa} in ${ns}" >&2
+        return 1
+    fi
+    echo "https://${host}"
+}
+
+# Internal: authenticated DSPA API call.
+# Usage: _dspa_api <ns> <dspa> <method> <path> [curl args...]
+# Echoes the response body; returns 1 on non-2xx (code + body excerpt on stderr).
+_dspa_api() {
+    local ns="$1" dspa="$2" method="$3" path="$4"
+    shift 4
+    local base token resp code body
+    base=$(dspa_api_url "$ns" "$dspa") || return 1
+    token=$(oc whoami -t 2>/dev/null || true)
+    if [ -z "$token" ]; then
+        echo "oc whoami -t returned no token (certificate kubeconfig?); log in with: oc login --token=<token> --server=<url>" >&2
+        return 1
+    fi
+    # -k: cluster ingress CA is usually not in the local trust store (toolkit convention)
+    resp=$(curl -sk -w '\n%{http_code}' -X "$method" -H "Authorization: Bearer $token" "$@" "${base}${path}" 2>/dev/null || true)
+    code=$(printf '%s\n' "$resp" | tail -n 1)
+    body=$(printf '%s\n' "$resp" | sed '$d')
+    case "$code" in
+        2??) printf '%s\n' "$body"; return 0 ;;
+        *)
+            echo "DSPA API ${method} ${path%%\?*} failed (HTTP ${code:-none}): $(printf '%s' "$body" | head -c 300)" >&2
+            return 1
+            ;;
+    esac
+}
+
+# Wait until the DSPA reports Ready and the API answers /healthz with 200.
+# Usage: wait_for_dspa_ready <ns> [dspa=pipelines-definition] [timeout=300]
+wait_for_dspa_ready() {
+    local ns="${1:?namespace required}" dspa="${2:-pipelines-definition}" timeout="${3:-300}"
+    local elapsed=0 ready base token code
+    while [ "$elapsed" -lt "$timeout" ]; do
+        ready=$(oc get dspa "$dspa" -n "$ns" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+        if [ "$ready" = "True" ]; then
+            base=$(dspa_api_url "$ns" "$dspa" 2>/dev/null || true)
+            token=$(oc whoami -t 2>/dev/null || true)
+            if [ -n "$base" ] && [ -n "$token" ]; then
+                code=$(curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "${base}/apis/v2beta1/healthz" 2>/dev/null || true)
+                [ "$code" = "200" ] && return 0
+            fi
+        fi
+        sleep 10
+        elapsed=$((elapsed + 10))
+    done
+    echo "DSPA ${dspa} in ${ns} not ready after ${timeout}s" >&2
+    return 1
+}
+
+# Echo the pipeline_id of an existing pipeline (name or display_name match), or nothing.
+# Usage: dspa_find_pipeline <ns> <name> [dspa]
+dspa_find_pipeline() {
+    local ns="${1:?namespace required}" name="${2:?pipeline name required}" dspa="${3:-pipelines-definition}" out
+    out=$(_dspa_api "$ns" "$dspa" GET "/apis/v2beta1/pipelines?page_size=100" ) || return 1
+    printf '%s' "$out" | jq -r --arg n "$name" \
+        '[.pipelines[]? | select(.name == $n or .display_name == $n)][0].pipeline_id // empty'
+}
+
+# Upload a pipeline YAML if no pipeline of that name exists. Echoes the pipeline_id.
+# Usage: dspa_upload_pipeline <ns> <file> <name> [description] [dspa]
+dspa_upload_pipeline() {
+    local ns="${1:?namespace required}" file="${2:?file required}" name="${3:?name required}"
+    local desc="${4:-}" dspa="${5:-pipelines-definition}" id out qn qd
+    [ -f "$file" ] || { echo "Pipeline file not found: $file" >&2; return 1; }
+    id=$(dspa_find_pipeline "$ns" "$name" "$dspa") || return 1
+    if [ -n "$id" ]; then
+        echo "$id"
+        return 0
+    fi
+    qn=$(jq -rn --arg v "$name" '$v|@uri')
+    qd=$(jq -rn --arg v "$desc" '$v|@uri')
+    out=$(_dspa_api "$ns" "$dspa" POST \
+        "/apis/v2beta1/pipelines/upload?name=${qn}&display_name=${qn}&description=${qd}" \
+        -F "uploadfile=@${file};type=application/x-yaml") || return 1
+    id=$(printf '%s' "$out" | jq -r '.pipeline_id // empty')
+    if [ -z "$id" ]; then
+        echo "Upload returned no pipeline_id" >&2
+        return 1
+    fi
+    echo "$id"
+}
+
+# Echo the newest pipeline_version_id of a pipeline.
+# Usage: dspa_latest_version_id <ns> <pipeline_id> [dspa]
+dspa_latest_version_id() {
+    local ns="${1:?namespace required}" pid="${2:?pipeline_id required}" dspa="${3:-pipelines-definition}" out vid
+    out=$(_dspa_api "$ns" "$dspa" GET "/apis/v2beta1/pipelines/${pid}/versions?page_size=100") || return 1
+    vid=$(printf '%s' "$out" | jq -r '[.pipeline_versions[]?] | max_by(.created_at) | .pipeline_version_id // empty')
+    if [ -z "$vid" ]; then
+        echo "No versions found for pipeline ${pid}" >&2
+        return 1
+    fi
+    echo "$vid"
+}
+
+# Create a run unless a run of that pipeline already exists (idempotent).
+# Echoes "<run_id> <state>" (or "existing <run_id>" when skipped).
+# Usage: dspa_ensure_run <ns> <pipeline_id> <version_id> <run_name> <params_json> [dspa]
+dspa_ensure_run() {
+    local ns="${1:?namespace required}" pid="${2:?pipeline_id required}" vid="${3:?version id required}"
+    local run_name="${4:?run name required}" params="${5:-}" dspa="${6:-pipelines-definition}" out existing body
+    [ -n "$params" ] || params='{}'
+    out=$(_dspa_api "$ns" "$dspa" GET "/apis/v2beta1/runs?page_size=100") || return 1
+    existing=$(printf '%s' "$out" | jq -r --arg p "$pid" \
+        '[.runs[]? | select(.pipeline_version_reference.pipeline_id == $p)][0].run_id // empty')
+    if [ -n "$existing" ]; then
+        echo "existing $existing"
+        return 0
+    fi
+    body=$(jq -n --arg n "$run_name" --arg p "$pid" --arg v "$vid" --argjson params "$params" \
+        '{display_name:$n, description:"Created by the RHOAI toolkit pipeline-demo",
+          pipeline_version_reference:{pipeline_id:$p, pipeline_version_id:$v},
+          runtime_config:{parameters:$params}}') || return 1
+    out=$(_dspa_api "$ns" "$dspa" POST "/apis/v2beta1/runs" \
+        -H "Content-Type: application/json" -d "$body") || return 1
+    printf '%s' "$out" | jq -r '"\(.run_id // "unknown") \(.state // "PENDING")"'
+}

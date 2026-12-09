@@ -39,6 +39,8 @@ source "$ROOT_DIR/lib/utils/colors.sh" 2>/dev/null || {
     BLUE='\033[0;34m'; CYAN='\033[0;36m'; NC='\033[0m'
 }
 source "$ROOT_DIR/lib/utils/os-compat.sh" 2>/dev/null || true
+# Sourced before the print_* definitions below so the local ones stay in effect
+source "$ROOT_DIR/lib/functions/hardware-profile.sh" 2>/dev/null || true
 
 print_step() { echo -e "${CYAN}▶ $1${NC}"; }
 print_success() { echo -e "${GREEN}✓ $1${NC}"; }
@@ -209,9 +211,32 @@ if [ "$MODEL" = "simulator-disconnected" ]; then
     done
 fi
 
+# The model manifests reference a HardwareProfile by name (default-profile for CPU models,
+# gpu-profile for GPU models); the admission webhook rejects a model whose profile is missing.
+HW_PROFILE_FOR_MODEL=$(grep -E '^[[:space:]]+opendatahub.io/hardware-profile-name:' "$TMP_DIR/llm/model.yaml" 2>/dev/null | head -1 | awk '{print $2}')
+LLMISVC_NAME=$(sed -n '/^kind: LLMInferenceService/,/^spec:/p' "$TMP_DIR/llm/model.yaml" 2>/dev/null | awk '/^  name:/{print $2; exit}')
+LLMISVC_NAME="${LLMISVC_NAME:-$MODEL}"
+if [ -n "$HW_PROFILE_FOR_MODEL" ]; then
+    print_step "Ensuring HardwareProfile '$HW_PROFILE_FOR_MODEL' exists..."
+    ensure_hardware_profile "$HW_PROFILE_FOR_MODEL" \
+        || print_warning "HardwareProfile '$HW_PROFILE_FOR_MODEL' is missing; the apply below may be rejected"
+fi
+
 print_step "Applying manifests via kustomize..."
 oc apply -k "$TMP_DIR"
 print_success "Manifests applied"
+
+# Third hardware-profile annotation (resource version) is cluster-specific, so it is set after the apply.
+# Adding it rolls the predictor pod once.
+if [ -n "$HW_PROFILE_FOR_MODEL" ]; then
+    HW_PROFILE_RV_FOR_MODEL=$(hardware_profile_rv "$HW_PROFILE_FOR_MODEL")
+    if [ -n "$HW_PROFILE_RV_FOR_MODEL" ]; then
+        oc annotate llminferenceservice "$LLMISVC_NAME" -n "$MODEL_NAMESPACE" \
+            "opendatahub.io/hardware-profile-resource-version=${HW_PROFILE_RV_FOR_MODEL}" --overwrite >/dev/null \
+            && print_success "Hardware profile annotations set ($HW_PROFILE_FOR_MODEL)" \
+            || print_warning "Could not set the hardware-profile resource-version annotation"
+    fi
+fi
 
 ################################################################################
 # Readiness Wait + HuggingFace Xet Workaround

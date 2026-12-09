@@ -47,6 +47,13 @@ yq eval '
 |----------|-------------|
 | `hardwareprofile-gpu.yaml.tmpl` | GPU hardware profile with tolerations and node selector |
 
+The `inferenceservice-{s3,pvc,oci}.yaml.tmpl` templates reference the cluster-wide `gpu-profile`
+(`opendatahub.io/hardware-profile-name: gpu-profile`, namespace `redhat-ods-applications`). If it is
+missing, `ensure_hardware_profile gpu-profile` (`lib/functions/hardware-profile.sh`) creates it;
+`scripts/serve-model.sh` does this before rendering. The admission webhook adds the profile's
+nodeSelector/tolerations, so a profile name that does not exist (for example the old `nvidia-gpu`)
+makes the InferenceService be rejected.
+
 ## Variables Reference
 
 ### Common Variables

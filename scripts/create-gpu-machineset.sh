@@ -835,6 +835,9 @@ if [ "$SHOULD_APPLY" = true ]; then
                             echo ""
                             print_success "✅ GPU ClusterPolicy created!"
                             print_info "GPU operator daemonsets will deploy when nodes are ready"
+                            # dcgm-exporter 4.9 metric rename check (warns; pins only if DCGM_EXPORTER_PIN=true)
+                            source "$PARENT_DIR/lib/functions/dcgm-exporter.sh"
+                            ensure_dcgm_exporter_pin || true
                         else
                             print_warning "Failed to create ClusterPolicy"
                             echo "You can create it manually later:"

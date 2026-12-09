@@ -1,5 +1,5 @@
 # Dedicated coding model: Qwen3-8B FP8 on vLLM (KServe RawDeployment), token-authenticated.
-# Variables (explicit envsubst list): NAMESPACE MODEL_NAME MODEL_URI MAX_MODEL_LEN TOOL_PARSER_ARGS CPU_LIMIT MEMORY_LIMIT
+# Variables (explicit envsubst list): NAMESPACE MODEL_NAME MODEL_URI MAX_MODEL_LEN TOOL_PARSER_ARGS CPU_LIMIT MEMORY_LIMIT HW_PROFILE_RV
 # TOOL_PARSER_ARGS is a pre-indented block of YAML list items (see ca_parser_args_yaml in coding-agents.sh).
 # FP8 weights need compute capability >= 8 (affinity below). Requires ServingRuntime vllm-cuda-runtime
 # (installed from the RHOAI template vllm-cuda-runtime-template by ca_ensure_vllm_runtime).
@@ -18,12 +18,18 @@ metadata:
     serving.kserve.io/deploymentMode: RawDeployment
     security.opendatahub.io/enable-auth: "true"
     openshift.io/display-name: ${MODEL_NAME}
+    opendatahub.io/hardware-profile-name: gpu-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    opendatahub.io/hardware-profile-resource-version: "${HW_PROFILE_RV}"
 spec:
   predictor:
     # Recreate, not RollingUpdate: the model takes a whole GPU, so a surge pod can never schedule
     # on a cluster without a spare GPU and the rollout deadlocks.
     deploymentStrategy:
       type: Recreate
+    # Same scheduling the gpu-profile webhook would add (the webhook then adds nothing and the pod does not roll).
+    nodeSelector:
+      nvidia.com/gpu.present: "true"
     tolerations:
     - key: nvidia.com/gpu
       operator: Exists
@@ -48,6 +54,7 @@ spec:
         requests:
           cpu: "2"
           memory: 12Gi
+          nvidia.com/gpu: "1"
         limits:
           cpu: "${CPU_LIMIT}"
           memory: ${MEMORY_LIMIT}

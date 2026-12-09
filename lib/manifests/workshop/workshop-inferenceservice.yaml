@@ -10,6 +10,8 @@ metadata:
     # Playground / AI Asset endpoints to recognize this as a usable model --
     # see scripts/add-model-to-playground.sh's list_available_models().
     opendatahub.io/model-type: generative
+    opendatahub.io/hardware-profile-name: gpu-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
   labels:
     opendatahub.io/dashboard: 'true'
     opendatahub.io/genai-asset: 'true'
@@ -21,6 +23,9 @@ spec:
       type: Recreate
     minReplicas: 1
     maxReplicas: 1
+    # Same scheduling the gpu-profile webhook would add (the webhook then adds nothing and the pod does not roll).
+    nodeSelector:
+      nvidia.com/gpu.present: "true"
     tolerations:
     - key: nvidia.com/gpu
       operator: Exists

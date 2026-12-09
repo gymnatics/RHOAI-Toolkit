@@ -19,6 +19,7 @@ source "$_RHOAI_LIB_DIR/lib/functions/feast.sh" 2>/dev/null || true
 source "$_RHOAI_LIB_DIR/lib/functions/maas-verify.sh" 2>/dev/null || true
 source "$_RHOAI_LIB_DIR/lib/functions/model-registry.sh" 2>/dev/null || true
 source "$_RHOAI_LIB_DIR/lib/functions/pipeline-server.sh" 2>/dev/null || true
+source "$_RHOAI_LIB_DIR/lib/functions/hardware-profile.sh" 2>/dev/null || true
 
 # Resolve RHOAI OLM channel for a given version by querying the cluster catalog.
 # Priority: stable-<version> > fast-<major>.x > cluster default > hardcoded fallback
@@ -1328,10 +1329,13 @@ deploy_llminferenceservice() {
     export MEMORY_REQUEST="8Gi"
     export CPU_LIMIT="4"
     export CPU_REQUEST="1"
+    ensure_hardware_profile gpu-profile || print_warning "gpu-profile missing; the model may be rejected by the admission webhook"
+    export HW_PROFILE_RV
+    HW_PROFILE_RV="$(hardware_profile_rv gpu-profile)"
     local _rc=0
-    envsubst '${MODEL_NAME} ${NAMESPACE} ${AUTH_ANNOTATION} ${DISPLAY_NAME} ${MODEL_URI} ${TOOL_PARSER} ${GPU_COUNT} ${MEMORY_LIMIT} ${MEMORY_REQUEST} ${CPU_LIMIT} ${CPU_REQUEST}' \
+    envsubst '${MODEL_NAME} ${NAMESPACE} ${AUTH_ANNOTATION} ${DISPLAY_NAME} ${MODEL_URI} ${TOOL_PARSER} ${GPU_COUNT} ${MEMORY_LIMIT} ${MEMORY_REQUEST} ${CPU_LIMIT} ${CPU_REQUEST} ${HW_PROFILE_RV}' \
         < "$_RHOAI_LIB_DIR/lib/manifests/templates/llminferenceservice.yaml.tmpl" | oc apply -f - || _rc=$?
-    unset MODEL_NAME NAMESPACE AUTH_ANNOTATION DISPLAY_NAME MODEL_URI TOOL_PARSER GPU_COUNT MEMORY_LIMIT MEMORY_REQUEST CPU_LIMIT CPU_REQUEST
+    unset MODEL_NAME NAMESPACE AUTH_ANNOTATION DISPLAY_NAME MODEL_URI TOOL_PARSER GPU_COUNT MEMORY_LIMIT MEMORY_REQUEST CPU_LIMIT CPU_REQUEST HW_PROFILE_RV
     
     if [ "$_rc" -eq 0 ]; then
         print_success "LLMInferenceService created"

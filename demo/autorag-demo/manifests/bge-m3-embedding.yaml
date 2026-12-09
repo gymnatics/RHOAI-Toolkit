@@ -6,7 +6,8 @@
 # lib/manifests/maas/models/qwen3-8b/), and bge-m3 is small enough (~2GB) to
 # run acceptably on CPU for demo purposes.
 #
-# Usage: export NAMESPACE=autorag-demo && envsubst < bge-m3-embedding.yaml | oc apply -f -
+# Usage: export NAMESPACE=autorag-demo HW_PROFILE_RV=$(oc get hardwareprofile default-profile -n redhat-ods-applications -o jsonpath='{.metadata.resourceVersion}')
+#        envsubst '${NAMESPACE} ${HW_PROFILE_RV}' < bge-m3-embedding.yaml | oc apply -f -
 ---
 apiVersion: serving.kserve.io/v1alpha1
 kind: ServingRuntime
@@ -62,6 +63,9 @@ metadata:
     serving.kserve.io/deploymentMode: RawDeployment
     opendatahub.io/model-type: generative
     openshift.io/display-name: bge-m3
+    opendatahub.io/hardware-profile-name: default-profile
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    opendatahub.io/hardware-profile-resource-version: "${HW_PROFILE_RV}"
   labels:
     networking.kserve.io/visibility: exposed
     opendatahub.io/dashboard: 'true'

@@ -7,6 +7,15 @@
 #   ${MYSQL_DB}          - Database name
 #   ${MYSQL_USER}        - Database username
 #   ${MYSQL_DEPLOY_NAME} - MySQL deployment name (for secret ref)
+#
+# Endpoint note (RHOAI 3.5): spec.rest.port (8080) is the registry's internal REST
+# port. The operator fronts it with kube-rbac-proxy: the Service exposes port name
+# https-api (8443) and a HTTPS Route is created (observed live on RHOAI 3.5.4,
+# 2026-12-07). Clients must use the Route URL with a Bearer token; use
+# resolve_model_registry_endpoint (lib/functions/model-registry.sh) instead of
+# hardcoding http://<name>.<ns>.svc:8080. Whether serviceRoute belongs under a
+# kubeRBACProxy block in v1beta1 is still to be confirmed with `oc explain`
+# (TRK-029). Fields and the envsubst list in model-registry.sh are unchanged.
 ---
 apiVersion: modelregistry.opendatahub.io/v1beta1
 kind: ModelRegistry

@@ -223,6 +223,28 @@ The dashboard is unavailable for about a minute while the new pod starts on anot
 
 **Quick fix:** `./scripts/fix-hardware-profile.sh` or `./scripts/create-hardware-profile.sh <namespace>`
 
+### Model Shows "No hardware profile" in the Dashboard
+
+**Symptom:** The model is running, but the dashboard shows "No hardware profile" for it. toolkit-ops `check-serving` reports INFO "No hardware profile in dashboard".
+
+**Cause:** The InferenceService/LLMInferenceService has no `opendatahub.io/hardware-profile-name` and `opendatahub.io/hardware-profile-namespace` annotations (`-resource-version` is optional for display). Models deployed by older toolkit versions don't set them.
+
+**Fix:** Redeploy with the current toolkit, or annotate by hand. CPU models use `default-profile`, GPU models use `gpu-profile`. Never give a CPU model `gpu-profile`, because the webhook adds GPU scheduling to it.
+```bash
+oc annotate inferenceservice <name> -n <ns> --overwrite \
+  opendatahub.io/hardware-profile-name=default-profile \
+  opendatahub.io/hardware-profile-namespace=redhat-ods-applications
+```
+(Use `llminferenceservice` for LLMInferenceService.) A CPU model with `default-profile` does not restart. A GPU model with `gpu-profile` restarts once, because the webhook adds the GPU request and nodeSelector to the pod spec. The profile must exist: `lib/functions/hardware-profile.sh` `ensure_hardware_profile` creates it from `lib/manifests/rhoai/hardware-profile-{default,gpu}.yaml`. In Kueue-managed namespaces, profiles with nodeSelector/tolerations are not supported.
+
+### Admission Webhook Denied: `hardware profile "X" not found`
+
+**Symptom:** Creating an InferenceService fails with `admission webhook ... denied the request: hardware profile "nvidia-gpu" not found in namespace redhat-ods-applications`.
+
+**Cause:** The odh-model-controller webhook rejects an annotation that names a profile that doesn't exist. The older `inferenceservice-{oci,s3,pvc}.yaml.tmpl` templates named `nvidia-gpu`, which the toolkit never creates.
+
+**Fix:** Use a profile that exists (`oc get hardwareprofile -n redhat-ods-applications`). The templates now use `gpu-profile`, and `scripts/serve-model.sh` creates it if missing. To create it by hand: `oc apply -f lib/manifests/rhoai/hardware-profile-gpu.yaml`.
+
 ### VLLM_ADDITIONAL_ARGS — "/bin/bash: --: invalid option"
 
 Setting `VLLM_ADDITIONAL_ARGS` via the RHOAI Dashboard UI fails because bash interprets `--` flags before passing them to vLLM.
@@ -872,7 +894,39 @@ oc get pods -n redhat-ods-monitoring | grep perses
 # Should show 1/1 Running
 ```
 
-### Observability Dashboard — GPU Metrics Show "No data"
+### Observability Dashboard — GPU Metrics Show "No data" (GPU Operator 26.7.3 / dcgm-exporter 4.9)
+
+**Error:** Observe & Monitor GPU panels are empty and Observe & Monitor > Infrastructure shows "Consumption metrics unavailable. Install a supported GPU operator", even though the GPU Operator is installed and the DCGM exporter targets are `up`.
+
+**Root cause:** NVIDIA GPU Operator 26.7.3 ships dcgm-exporter 4.9.0 (image tag `4.7.0-4.9.0-distroless`), which renamed every DCGM metric and changed units (for example `DCGM_FI_DEV_GPU_UTIL` → `DCGM_FI_DEV_GPU_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED` → `DCGM_FI_DEV_FB_USED_BYTES`). RHOAI 3.5 (collector rules and dashboard) only queries the old names (the toolkit's own DCGM dashboards query both). Tracked as RHAI-139289 (no fix version yet), KCS 7150817, tracker TRK-036.
+
+**Check:**
+```bash
+oc get pods -n nvidia-gpu-operator -l app=nvidia-dcgm-exporter \
+  -o jsonpath='{.items[0].spec.containers[0].image}{"\n"}'   # ...:4.7.0-4.9.0-distroless = affected
+```
+
+**Workaround:** pin the exporter to the GPU Operator 26.7.2 build (all three fields together; the exporter pods restart, workloads don't):
+```bash
+CP=$(oc get clusterpolicy -o jsonpath='{.items[0].metadata.name}')
+oc patch clusterpolicy "$CP" --type merge -p \
+  '{"spec":{"dcgmExporter":{"repository":"nvcr.io/nvidia/k8s","image":"dcgm-exporter","version":"4.6.1-4.8.4-distroless"}}}'
+# Revert once RHOAI ships the fix:
+oc patch clusterpolicy "$CP" --type merge -p '{"spec":{"dcgmExporter":{"repository":null,"image":null,"version":null}}}'
+```
+Disconnected clusters: mirror `nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless` first.
+
+Or run `scripts/fix-dcgm-exporter-metrics.sh` (`--status` to check, `--revert` to undo; also `--dry-run`, `--force`). It pins every ClusterPolicy only when the GPU Operator's default exporter is >= 4.9.0 and never touches a custom exporter version without `--force`. Then refresh the console dashboard with `scripts/deploy-dashboards.sh --dashboard dcgm`. The pin also holds back later exporter updates (including CVE rebuilds), so revert it once RHAI-139289 ships a fix.
+
+The toolkit's DCGM dashboards (console, Grafana, NIM) query both the old and new metric names, so they work with either exporter version, with or without the pin.
+
+For installs, the GPU Operator install paths only warn with the fix command. Set `DCGM_EXPORTER_PIN=true` to apply the pin during install.
+
+**RHOAI 3.5.1: utilization still empty with the pin.** Temperature, memory, power and clock panels work but GPU utilization stays empty. The 3.5.1 data-science-collector drops `nvidia_gpu_utilization_ratio` and `nvidia_gpu_memory_utilization_ratio` (and the `accelerator_*` rules built on them) because the prometheus exporter rejects the relabel label `__tmp_scale_needed` ("is not a valid label name"). This is RHAI-130981, fixed in RHOAI 3.5.2; upgrade to 3.5.2 or later (tracker TRK-037).
+
+### Observability Dashboard — GPU Metrics Show "No data" (older cause: no DCGM ServiceMonitor)
+
+> Older, different cause. Current GPU Operator releases create the `nvidia-dcgm-exporter` ServiceMonitor themselves (owned by the ClusterPolicy). If it exists and the targets are `up`, see the dcgm-exporter 4.9 entry above instead.
 
 **Error:** The Observe & Monitor > Dashboard shows "No data" for GPU utilization, while CPU and Memory charts work.
 
@@ -906,8 +960,9 @@ EOF
 ```bash
 TOKEN=$(oc create token prometheus-k8s -n openshift-monitoring)
 curl -sk -H "Authorization: Bearer $TOKEN" \
-  "https://thanos-querier-openshift-monitoring.apps.<cluster>/api/v1/query?query=DCGM_FI_DEV_GPU_UTIL"
-# Should return results for each GPU node
+  --data-urlencode 'query=DCGM_FI_DEV_GPU_UTIL or DCGM_FI_DEV_GPU_UTIL_RATIO' \
+  "https://thanos-querier-openshift-monitoring.apps.<cluster>/api/v1/query"
+# Should return results for each GPU node (the query covers both exporter metric names)
 ```
 
 ### HardwareProfile Toleration Error — `value must be empty when operator is Exists`
@@ -1193,6 +1248,18 @@ Full write-up: [`docs/bugs/autorag-ogx-3.5-cascade.md`](bugs/autorag-ogx-3.5-cas
 
 **Fix:** Re-run `demo/autorag-demo/deploy.sh -n autorag-demo` (or the automl one). The connection now uses the backend's edge-TLS Route via `get_storage_external_endpoint` (`https://seaweedfs-s3-<ns>.apps.<cluster-domain>`); the DSPA keeps the in-cluster HTTP endpoint. Verified 2026-11-10 on RHOAI 3.5.1 and 3.4.6.
 
+### AutoML/AutoRAG Pipelines Missing in a Project
+
+**Symptom:** The dashboard AutoRAG or AutoML page has nothing to run, and the project's pipeline list has no AutoML/AutoRAG pipelines.
+
+**Cause:** A DSPA created from YAML needs `spec.apiServer.managedPipelines: {}` (RHOAI 3.5 Working with AutoRAG ch.3 and Working with AutoML prerequisites). Without it no managed pipelines are registered. Older toolkit versions omitted it.
+
+**Fix:** Re-run `demo/autorag-demo/deploy.sh` or `demo/automl-demo/deploy.sh`; it re-applies the DSPA when the field is missing. Or patch it:
+```bash
+oc patch dspa <name> -n <ns> --type merge -p '{"spec":{"apiServer":{"managedPipelines":{}}}}'
+```
+Verify from the pipeline list, not the DSPA condition: `ManagedPipelineValid` stays False ("no explicit pipeline list") even when it works. Expected pipelines: `documents-rag-optimization-pipeline`, `documents-indexing-pipeline`, `autogluon-tabular-training-pipeline`, `autogluon-timeseries-training-pipeline`. If runs fail with image pull errors, see RHOAIENG-64768 (TRK-034, needs confirmation on 3.5).
+
 ### OGXServer Phase Failed — ConfigMap Reference Not Found Despite Existing
 
 **Symptom:** `OGXServer` phase `Failed` with `failed to find referenced ConfigMap <ns>/llama-stack-config` although the ConfigMap exists.
@@ -1291,7 +1358,13 @@ oc get rolebinding -n rhoai-model-registries -l rhoai-toolkit/registry-access-fo
 oc get networkpolicy -n rhoai-model-registries
 ```
 
-**Still open:** `pipeline-demo` (`deploy.sh` `REGISTRY_URL`, `pipeline-kfp.py`, `loan-pipeline.yaml`, Elyra `04-register.ipynb`) and the registry calls in `lib/functions/model-catalog.sh` still use the unauthenticated `:8080` URL. See `docs/COMPATIBILITY-TRACKER.md` TRK-029.
+**Also applies (fixed 2026-12-07, offline-verified only, not yet verified live):**
+- `pipeline-demo` KFP `register-model` step fails with 401/403 or an SSL error: the project has no RoleBinding (re-run `demo/pipeline-demo/deploy.sh`, which also covers the `pipeline-runner-<dspa>` ServiceAccount). If the step prints that registration was skipped, `registry_url` is empty: set the run parameter to the Route URL `deploy.sh` printed (`KFP run parameter: registry_url=...`).
+- Elyra `04-register.ipynb`: Elyra nodes do not get `notebook-env`, so add `MODEL_REGISTRY_URL` to the node's environment variables. It skips if unset.
+- `lib/functions/model-catalog.sh` (`catalog_add_from_registry`): "empty token" means `oc whoami -t` returned nothing (certificate kubeconfig); log in with a token (`oc login`). On 401/403 it prints the hint: `oc create rolebinding ... --role=registry-user-<name> --user=<username>`, or use Manage permissions in the dashboard.
+- Role name: the 3.5 Managing model registries guide spells it `registry-users-<name>`, a live cluster showed `registry-user-<name>`; the toolkit matches both. Check with `oc get role -n rhoai-model-registries`.
+
+See `docs/COMPATIBILITY-TRACKER.md` TRK-029.
 
 ---
 
