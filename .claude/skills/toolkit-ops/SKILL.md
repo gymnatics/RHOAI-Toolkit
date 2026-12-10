@@ -33,6 +33,10 @@ FAIL comes with a hint and a playbook row, and gets fact-checked against officia
    `rhoai-knowledge` skill (live red-hat-docs MCP) to confirm the expected state before calling it a
    bug or "fixing" it. The toolkit's own docs can be wrong (e.g. TOOLKIT-CONTEXT says Kueue `Managed`
    is "rejected"; the docs say deprecated, and it stops reconciliation alongside the Kueue operator).
+   For an error message with no match in the docs, also search KCS (`rhkcs_search`, rh-sc MCP) and the
+   Jira status/fix version (atlassian MCP, read-only) if those servers are connected. If one isn't, see the
+   *Auth fixes* table in `~/.claude/skills/tool-router/shared-rules.md` when that file exists (user-local).
+   Never paste cluster hostnames, case contents or internal data into Jira, Slack or the repo.
 5. **Always pass `-n <namespace>` to demo deploy scripts** (8 scripts mis-parse a leading flag).
 6. Set the cluster context first: `export KUBECONFIG=<path>` (or `scripts/manage-kubeconfig.sh`).
 
