@@ -183,16 +183,16 @@ fi
 
 if [ "$DATA_EXISTS" = false ]; then
     echo ""
-    print_step "Training dataset (Home Credit Default Risk) not found in S3."
+    print_step "Real training dataset (Home Credit Default Risk) not found in S3 (optional)."
     echo ""
-    echo "  The notebook requires application_train.csv (~158 MB) from Kaggle."
-    echo "  Before proceeding, you must:"
+    echo "  Without it, the training notebook generates synthetic data with the same schema"
+    echo "  (no Kaggle account needed). For the real application_train.csv (~158 MB):"
     echo "    1. Have a Kaggle account (https://www.kaggle.com)"
     echo "    2. Accept the competition rules at:"
     echo "       https://www.kaggle.com/c/home-credit-default-risk/rules"
     echo "    3. Create an API token at: https://www.kaggle.com/settings"
     echo ""
-    read -rp "Enter your Kaggle API token (or press Enter to skip): " KAGGLE_TOKEN || KAGGLE_TOKEN=""  # EOF (non-interactive) = skip
+    read -rp "Enter your Kaggle API token (or press Enter to use synthetic data): " KAGGLE_TOKEN || KAGGLE_TOKEN=""  # EOF (non-interactive) = skip
     if [ -n "$KAGGLE_TOKEN" ]; then
         print_step "Downloading dataset from Kaggle..."
         TMPDIR=$(mktemp -d)
@@ -223,7 +223,7 @@ if [ "$DATA_EXISTS" = false ]; then
         rm -rf "$TMPDIR"
         unset KAGGLE_API_TOKEN
     else
-        print_info "Skipped -- you can download the dataset later from the workbench notebook"
+        print_info "Skipped -- the training notebook will generate synthetic data (or set KAGGLE_API_TOKEN in the workbench)"
     fi
 fi
 
