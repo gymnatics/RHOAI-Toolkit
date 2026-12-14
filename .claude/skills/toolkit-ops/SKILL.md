@@ -125,6 +125,7 @@ Details and file:line in `reference/demo-checks.md` ("Defects found"):
 - MCP LCO enabled on OCP < 4.22
 - DP dashboard flags labelled TP (TRK-001)
 - several notebooks that cannot run headless (missing pip cell, `input()`, bucket mismatches, keys never injected)
+- Feast permissions + online store reset on every Feast pod restart (`/feast-data` emptyDir; `scripts/fix-feast-permissions.sh`)
 
 ## Maintaining this skill
 

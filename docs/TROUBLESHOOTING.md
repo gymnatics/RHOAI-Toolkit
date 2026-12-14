@@ -1044,7 +1044,7 @@ oc exec -n <namespace> $FEAST_POD -c registry -- \
   grep 'prod_namespaces =' /feast-data/<name>/feature_repo/permissions.py
 ```
 
-**Fix (no git fork/push required — patches the already-cloned checkout on the `feast-data` PVC in place):**
+**Fix (no git fork/push required — patches the already-cloned checkout on the `/feast-data` emptyDir in place; the patch is lost on pod restart, see "Feast Permissions and Online Store Reset After a Cluster Restart" below):**
 ```bash
 FEAST_POD=$(oc get pods -n <namespace> -l feast.dev/name=<name> -o jsonpath='{.items[0].metadata.name}')
 
@@ -1062,7 +1062,7 @@ No pod restart is needed — `feast apply` writes directly into `registry.db`, w
 
 **This is now automated:** `./rhoai-toolkit.sh` → `deploy_banking_demo` patches this automatically after the Feast pod comes up, and `Diagnose Feature Store`'s automatic-fixes flow (`check_featurestore_rbac_namespace` / `fix_featurestore_rbac_namespace` in `lib/utils/rhoai-version.sh`) detects and fixes it on existing deployments too.
 
-**Caveat:** This patch lives on the PVC-persisted git checkout, not upstream. If `/feast-data` is ever wiped (FeatureStore CR deleted/recreated with a fresh PVC), `feast-init` re-clones from the original repo and the bug reappears. For a fix that survives that, fork the repo, apply the same one-line change, and point `spec.feastProjectDir.git.url` at your fork.
+**Caveat:** This patch lives on the `/feast-data` emptyDir (volume `feast-data: {}`, no PVC), not upstream. On every pod restart (node stop, overnight cluster stop/resume) `feast-init` re-clones from the original repo and the bug reappears. For a fix that survives that, fork the repo, apply the same one-line change, and point `spec.feastProjectDir.git.url` at your fork.
 
 **Verify:**
 ```bash
@@ -1070,6 +1070,38 @@ curl -sk -H "Authorization: Bearer $(oc whoami -t)" \
   "https://<dashboard-route>/api/featurestores"
 # Should list the feature store instead of {"featureStores":[]}
 ```
+
+### Feast Permissions and Online Store Reset After a Cluster Restart
+
+**Symptom:** After a node stop or an overnight cluster stop/resume, workbench, notebook or dashboard calls fail with `FeastPermissionError: Permission all_resources denied execution of ['DESCRIBE'] to FeatureView:...: User is not added into the permitted namespaces`, and online retrieval returns no values.
+
+**Root cause:** The Feast operator (RHOAI 3.5) keeps the feature repo and the SQLite online store on an emptyDir volume `/feast-data` (`feast-data: {}` in the `feast-banking-*` pod, no PVC). On every pod restart `feast-init` re-clones `https://github.com/RHRolun/banking-feature-store` (ref `rbac`), the `feast-apply` init container re-registers its upstream `feature_repo/permissions.py` (`all_resources`, `NamespaceBasedPolicy(namespaces=["banking"])`), and `/feast-data/online_store.db` starts empty. The toolkit's one-time permissions.py replacement (`lib/manifests/feast/permissions.py.tmpl`, applied by `deploy_banking_demo`) is lost. The official docs (Working with machine learning features 3.5, §2.2.4 "Example PVC configuration") offer PVC persistence for the online store, offline store and registry, which would keep the online store, but `feast-apply` would still re-register the upstream permissions.py on each start. A durable permissions fix needs a repo/ref with the correct permissions.py (follow-up, TRK-038).
+
+**Fix:**
+```bash
+# Check (read-only; exit 1 if the upstream permissions are active)
+./scripts/fix-feast-permissions.sh -n <namespace> --status
+
+# Re-apply the toolkit permissions.py, run feast apply, then feast materialize
+./scripts/fix-feast-permissions.sh -n <namespace>
+```
+The script is idempotent; re-run it after every Feast pod restart or cluster resume. Options: `--name NAME` (default `banking`), `--no-materialize`. The toolkit-ops check `demo:feast-demo/feastperms:banking` reports the same state.
+
+### FeastModuleImportError for RemoteRegistryConfig in a Workbench
+
+**Symptom:** In a workbench notebook, creating a `FeatureStore` fails with `FeastModuleImportError: Could not import module 'feast.infra.registry.remote' while attempting to load class 'RemoteRegistryConfig'`, caused by `ModuleNotFoundError: No module named 'grpc'`.
+
+**Root cause:** The RHOAI 3.5 workbench image `s2i-generic-data-science-notebook:3.5` ships `feast 0.64.0` without `grpcio` (feast's optional `grpcio` extra), so the remote registry client cannot load. The Feast server image is 0.65.0. This is not in the official docs or known issues, and no Jira was found (searched 2026-12-14). See TRK-038.
+
+**Fix:** `pip install grpcio` in the notebook (needs egress). `feast-online-retrieval.ipynb` and `feast-banking-complex.ipynb` now do this when `grpc` is missing.
+
+### Missing authorization header / 401 Invalid or expired access token from Feast
+
+**Symptom:** Feast client calls are rejected with "Missing authorization header" (gRPC registry) or `401 Invalid or expired access token` (online store REST).
+
+**Root cause:** The notebook used `auth={"type": "no_auth"}` while the FeatureStore CR has `authz: kubernetes: {}`, so no token is sent.
+
+**Fix:** Use `auth={"type": "kubernetes"}`, which sends the workbench ServiceAccount token. Both feast demo notebooks now do.
 
 ---
 

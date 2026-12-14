@@ -240,16 +240,10 @@ deploy_banking_demo() {
     # allows the "banking" namespace (see featurestore-banking-demo.yaml
     # RBAC gotcha comment). The FEAST_NAMESPACE placeholder is substituted
     # to match the actual deployment namespace.
-    local _perms_tmpl="$_FEAST_LIB_DIR/lib/manifests/feast/permissions.py.tmpl"
-    if [ -f "$_perms_tmpl" ]; then
+    if [ -f "$_FEAST_LIB_DIR/lib/manifests/feast/permissions.py.tmpl" ]; then
         print_step "Deploying toolkit permissions.py (auth-enabled, dashboard-compatible)..."
-        export FEAST_NAMESPACE="$namespace"
-        local _rendered
-        _rendered=$(envsubst '${FEAST_NAMESPACE}' < "$_perms_tmpl")
-        unset FEAST_NAMESPACE
-        echo "$_rendered" | oc exec -i -n "$namespace" "$feast_pod" -c registry -- \
-            bash -c "cat > /feast-data/banking/feature_repo/permissions.py"
-        print_success "permissions.py deployed (namespace=$namespace, auth=kubernetes)"
+        feast_write_toolkit_permissions "$namespace" "$feast_pod" "$feast_project" && \
+            print_success "permissions.py deployed (namespace=$namespace, auth=kubernetes)"
     else
         # Fallback: patch the upstream repo's permissions.py namespace only
         if type check_featurestore_rbac_namespace &>/dev/null; then
@@ -754,4 +748,51 @@ delete_feature_store() {
     else
         print_warning "FeatureStore '$feast_project' not found in namespace '$namespace'"
     fi
+}
+
+################################################################################
+# Toolkit permissions + materialization (shared by deploy_banking_demo and
+# scripts/fix-feast-permissions.sh)
+#
+# The operator keeps the feature repo and the sqlite online store on an emptyDir
+# (/feast-data). Every pod restart (node stop, cluster resume) re-clones the
+# upstream repo, re-applies its permissions.py (NamespaceBasedPolicy "banking"
+# only) and starts with an empty online store. Clients in any other namespace
+# then get "User is not added into the permitted namespaces", and online
+# retrieval returns no values, until these steps are re-run.
+################################################################################
+
+# Print the name of the FeatureStore's server pod (feast-<name>-...)
+feast_find_pod() {
+    local namespace="$1" name="${2:-banking}"
+    oc get pods -n "$namespace" -o name 2>/dev/null | grep "pod/feast-$name-" | head -1 | sed 's|pod/||'
+}
+
+# Write lib/manifests/feast/permissions.py.tmpl (rendered for $namespace) into the repo on /feast-data
+feast_write_toolkit_permissions() {
+    local namespace="$1" feast_pod="$2" name="${3:-banking}"
+    local tmpl="$_FEAST_LIB_DIR/lib/manifests/feast/permissions.py.tmpl"
+    [ -f "$tmpl" ] || { print_error "Missing $tmpl"; return 1; }
+    FEAST_NAMESPACE="$namespace" envsubst '${FEAST_NAMESPACE}' < "$tmpl" | \
+        oc exec -i -n "$namespace" "$feast_pod" -c registry -- \
+        bash -c "cat > /feast-data/$name/feature_repo/permissions.py"
+}
+
+# Return 0 if the repo on /feast-data carries the toolkit permissions (not the upstream ones)
+feast_has_toolkit_permissions() {
+    local namespace="$1" feast_pod="$2" name="${3:-banking}"
+    oc exec -n "$namespace" "$feast_pod" -c registry -- \
+        grep -q 'authenticated_read' "/feast-data/$name/feature_repo/permissions.py" 2>/dev/null
+}
+
+# feast apply, then materialize everything from 2025-01-01 to now
+feast_apply_and_materialize() {
+    local namespace="$1" feast_pod="$2" name="${3:-banking}" materialize="${4:-true}"
+    print_step "Running feast apply..."
+    oc exec -n "$namespace" "$feast_pod" -c registry -- \
+        bash -c "cd /feast-data/$name/feature_repo && feast apply" || return 1
+    [ "$materialize" = true ] || return 0
+    print_step "Running feast materialize (2025-01-01 to now)..."
+    oc exec -n "$namespace" "$feast_pod" -c registry -- \
+        bash -c "cd /feast-data/$name/feature_repo && feast materialize 2025-01-01T00:00:00 \$(date -u +'%Y-%m-%dT%H:%M:%S')"
 }

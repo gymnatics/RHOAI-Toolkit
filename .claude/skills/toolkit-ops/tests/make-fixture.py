@@ -190,6 +190,8 @@ R.append({"kind": "ConfigMap", "metadata": meta("notebook-env", "feast-demo"),
           "data": {"NAMESPACE": "feast-demo", "FEAST_PROJECT": "banking", "FEAST_NAME": "banking"}})
 R.append({"kind": "FeatureStore", "metadata": meta("banking", "feast-demo", labels={"feature-store-ui": "enabled"}),
           "spec": {"services": {"registry": {"local": {"server": {"restAPI": True}}}}}})
+# Feast server pod: toolkit permissions active, online store materialized (feastperms PASS)
+R.append({"kind": "Pod", "metadata": meta("feast-banking-7d9f-abcde", "feast-demo"), "status": {"phase": "Running", "conditions": [cond("Ready")]}})
 
 fixture = {
     "whoami": "admin", "can_i": "yes", "resources": R,
@@ -197,7 +199,8 @@ fixture = {
         "env": "NAMESPACE=maas-ratelimit-demo\nMAAS_ENDPOINT=maas.apps.mock.test\nMODEL_NAME=simulator\nMODEL_NAMESPACE=maas-models\nMAAS_ROUTING=path",
         "git": "4de6f4a 2026-10-20", "missing_modules": [], "missing_files": [], "url_code": "401"},
         "feast-demo/feature-store-0": {"env": "NAMESPACE=feast-demo\nFEAST_PROJECT=banking\nFEAST_NAME=banking",
-        "git": "4de6f4a 2026-10-20", "exec_rc": 0}},
+        "git": "4de6f4a 2026-10-20", "exec_rc": 0},
+        "feast-demo/feast-banking-7d9f-abcde": {"feast_perms": "perms=toolkit rows=120"}},
 }
 json.dump(fixture, open(sys.argv[1] if len(sys.argv) > 1 else "fixture-35.json", "w"), indent=1)
 print(f"{len(R)} resources")

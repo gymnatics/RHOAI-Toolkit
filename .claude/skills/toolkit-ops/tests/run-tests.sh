@@ -301,6 +301,12 @@ expect "$WORK/notebooks-exec.tsv" nb:maas-ratelimit-demo maas-ratelimit-test-exe
 run demos-feast check-demos.sh --demo feast-demo
 expect "$WORK/demos-feast.tsv" demo:feast-demo "field:featurestore/banking" PASS
 expect "$WORK/demos-feast.tsv" demo:feast-demo "field:namespace/feast-demo" PASS
+expect "$WORK/demos-feast.tsv" demo:feast-demo "feastperms:banking" PASS
+# Feast pod restarted (emptyDir): upstream permissions.py back / online store empty
+MOCK_FEAST_PERMS="perms=upstream rows=0" run demos-feast-reset check-demos.sh --demo feast-demo
+expect "$WORK/demos-feast-reset.tsv" demo:feast-demo "feastperms:banking" FAIL
+MOCK_FEAST_PERMS="perms=toolkit rows=0" run demos-feast-empty check-demos.sh --demo feast-demo
+expect "$WORK/demos-feast-empty.tsv" demo:feast-demo "feastperms:banking" FAIL
 
 run json check-infra.sh --json
 jq -e '.totals.PASS > 0 and (.results | length) > 5' "$WORK/json.out" >/dev/null && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: --json output not valid"; }

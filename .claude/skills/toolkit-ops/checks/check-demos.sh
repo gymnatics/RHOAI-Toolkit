@@ -74,6 +74,31 @@ run_check() {
             [ -n "$stopped" ] && { echo "WARN|workbench $target is stopped (since $stopped)|Start it from the dashboard"; return; }
             local r; r="$(k get pod "$target-0" "${nsarg[@]}" -o json | jq -r '[.status.conditions[]? | select(.type=="Ready")][0].status // "missing"')"
             [ "$r" = "True" ] && echo "PASS|workbench pod $target-0 Ready (deep checks: check-notebooks.sh)|" || echo "FAIL|workbench pod $target-0 Ready=$r|oc describe pod -n $ns $target-0" ;;
+        feastperms)
+            # /feast-data is an emptyDir: each Feast pod restart brings back the upstream permissions.py
+            # (namespace "banking" only) and an empty online store. Read-only python3 probe in the registry container.
+            local pod; pod="$(k get pods "${nsarg[@]}" -o name | grep "^pod/feast-$target-" | head -1 | sed 's|pod/||')"
+            [ -z "$pod" ] && { echo "ABSENT|feast-$target pod missing|"; return; }
+            local out; out="$(k exec "$pod" "${nsarg[@]}" -c registry -- python3 -c "
+# feast_perms probe
+import os, sqlite3
+p = '/feast-data/$target/feature_repo/permissions.py'
+perms = ('toolkit' if 'authenticated_read' in open(p).read() else 'upstream') if os.path.exists(p) else 'none'
+rows, db = 0, '/feast-data/online_store.db'
+if os.path.exists(db):
+    c = sqlite3.connect('file:' + db + '?mode=ro', uri=True)
+    for (t,) in c.execute(\"select name from sqlite_master where type='table'\").fetchall():
+        rows += c.execute('select count(*) from \"%s\"' % t).fetchone()[0]
+print('perms=%s rows=%d' % (perms, rows))")"
+            local perms rows; perms="$(echo "$out" | sed -n 's/.*perms=\([a-z]*\).*/\1/p')"; rows="$(echo "$out" | sed -n 's/.*rows=\([0-9]*\).*/\1/p')"
+            local fix="scripts/fix-feast-permissions.sh -n $ns --name $target"
+            case "$perms" in
+                toolkit) if [ "${rows:-0}" -gt 0 ]; then echo "PASS|toolkit permissions active, online store has $rows rows|"
+                         else echo "FAIL|online store is empty (Feast pod restarted; emptyDir)|$fix"; fi ;;
+                upstream) echo "FAIL|upstream permissions.py active (namespace \"banking\" only): clients in $ns are denied (Feast pod restarted; emptyDir)|$fix" ;;
+                none) echo "SKIP|no permissions.py in /feast-data/$target (not the banking repo layout)|" ;;
+                *) echo "WARN|could not read Feast state from $pod|oc exec -n $ns $pod -c registry -- ls /feast-data" ;;
+            esac ;;
         route)
             local name="${target%%/*}" path=""; [[ "$target" == */* ]] && path="/${target#*/}"
             local host; host="$(k get route "$name" "${nsarg[@]}" -o jsonpath='{.spec.host}')"
