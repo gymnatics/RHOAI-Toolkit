@@ -104,48 +104,41 @@ def prepare_model_input(data):
     for key, value in data.items():
         input_data[key] = value
     
-    # Encode categorical features (one-hot encoding) - EXACTLY like original
-    if "NAME_EDUCATION_LEVEL" in input_data:
-        if input_data["NAME_EDUCATION_LEVEL"] == "Tertiary_qualification":
-            input_data["NAME_EDUCATION_TYPE_Higher_education"] = 1
-            input_data["NAME_EDUCATION_TYPE_Secondary_education"] = 0
-        elif input_data["NAME_EDUCATION_LEVEL"] == "Secondary_education":
-            input_data["NAME_EDUCATION_TYPE_Higher_education"] = 0
-            input_data["NAME_EDUCATION_TYPE_Secondary_education"] = 1
-        elif input_data["NAME_EDUCATION_LEVEL"] == "No_secondary_or_higher_education":
-            input_data["NAME_EDUCATION_TYPE_Higher_education"] = 0
-            input_data["NAME_EDUCATION_TYPE_Secondary_education"] = 0
-        del input_data["NAME_EDUCATION_LEVEL"]
+    # Encode categorical features (one-hot). Column names must match training_columns exactly: the model
+    # was trained with pd.get_dummies on the Home Credit category values, which contain spaces and slashes
+    # (e.g. "NAME_EDUCATION_TYPE_Higher education"). Names that do not match are dropped by the reindex in
+    # the callers, so the model would never see these fields. Unset dummies default to 0 there.
+    form_to_column = {
+        "NAME_EDUCATION_LEVEL": {
+            "Tertiary_qualification": "NAME_EDUCATION_TYPE_Higher education",
+            "Secondary_education": "NAME_EDUCATION_TYPE_Secondary / secondary special",
+            "No_secondary_or_higher_education": "NAME_EDUCATION_TYPE_Lower secondary",
+        },
+        "NAME_FAMILY_STATUS": {
+            "Married": "NAME_FAMILY_STATUS_Married",
+            "Single": "NAME_FAMILY_STATUS_Single / not married",
+        },
+        "NAME_HOUSING_TYPE": {
+            "House_apartment": "NAME_HOUSING_TYPE_House / apartment",
+            "With_parents": "NAME_HOUSING_TYPE_With parents",
+        },
+        "OCCUPATION_TYPE": {
+            "Laborers": "OCCUPATION_TYPE_Laborers",
+            "Sales_staff": "OCCUPATION_TYPE_Sales staff",
+            "Unemployed": None,  # no occupation: all OCCUPATION_TYPE_* stay 0
+        },
+    }
+    for field, mapping in form_to_column.items():
+        if field in input_data:
+            column = mapping.get(input_data.pop(field))
+            if column:
+                input_data[column] = 1
 
-    if "NAME_FAMILY_STATUS" in input_data:
-        if input_data["NAME_FAMILY_STATUS"] == "Married":
-            input_data["NAME_FAMILY_STATUS_Married"] = 1
-            input_data["NAME_FAMILY_STATUS_Single"] = 0
-        elif input_data["NAME_FAMILY_STATUS"] == "Single":
-            input_data["NAME_FAMILY_STATUS_Married"] = 0
-            input_data["NAME_FAMILY_STATUS_Single"] = 1
-        del input_data["NAME_FAMILY_STATUS"]
-
-    if "NAME_HOUSING_TYPE" in input_data:
-        if input_data["NAME_HOUSING_TYPE"] == "House_apartment":
-            input_data["NAME_HOUSING_TYPE_House_apartment"] = 1
-            input_data["NAME_HOUSING_TYPE_With_parents"] = 0
-        elif input_data["NAME_HOUSING_TYPE"] == "With_parents":
-            input_data["NAME_HOUSING_TYPE_House_apartment"] = 0
-            input_data["NAME_HOUSING_TYPE_With_parents"] = 1
-        del input_data["NAME_HOUSING_TYPE"]
-
-    if "OCCUPATION_TYPE" in input_data:
-        if input_data["OCCUPATION_TYPE"] == "Laborers":
-            input_data["OCCUPATION_TYPE_Laborers"] = 1
-            input_data["OCCUPATION_TYPE_Sales_staff"] = 0
-        elif input_data["OCCUPATION_TYPE"] == "Sales_staff":
-            input_data["OCCUPATION_TYPE_Laborers"] = 0
-            input_data["OCCUPATION_TYPE_Sales_staff"] = 1
-        elif input_data["OCCUPATION_TYPE"] == "Unemployed":
-            input_data["OCCUPATION_TYPE_Laborers"] = 0
-            input_data["OCCUPATION_TYPE_Sales_staff"] = 0
-        del input_data["OCCUPATION_TYPE"]
+    # The form has no income type field; without one every applicant would fall into the dropped baseline
+    # category ("Businessman"). Derive it from the occupation instead.
+    occupation = data.get("OCCUPATION_TYPE")
+    if occupation:
+        input_data["NAME_INCOME_TYPE_Unemployed" if occupation == "Unemployed" else "NAME_INCOME_TYPE_Working"] = 1
 
     # Process binary fields
     input_data["FLAG_MOBIL"] = 1 if input_data.get("FLAG_MOBIL") == "Yes" else 0
