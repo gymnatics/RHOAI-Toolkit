@@ -33,6 +33,8 @@ The predictive model isn't deployed on a first `deploy.sh` run; it needs a train
 
 1. `./deploy.sh -n financial-loan-demo` — deploys the workbench, storage and web app (web app falls back to mock predictions until a model is deployed).
 2. In the `model-training` workbench, run `notebooks/predictive-model-development.ipynb`. It trains the scikit-learn classifier and uploads `model.joblib` to `s3://models/microloan/model.joblib` via data connection `aws-connection-minio`.
+
+   **Training data:** the notebook uses, in order, `s3://datasets/microloan-dataset/application_train.csv` (the real Kaggle [Home Credit Default Risk](https://www.kaggle.com/c/home-credit-default-risk) file, uploaded by `deploy.sh` when you give it a Kaggle API token), a Kaggle download if `KAGGLE_API_TOKEN` (or `KAGGLE_USERNAME`/`KAGGLE_KEY`) is set in the workbench, and otherwise **synthetic data** generated in the notebook (50,000 seeded rows, no Kaggle account, no egress for the data). The synthetic data has the 17 columns the notebook uses with the Home Credit category values, so the model's 49 features match the web app unchanged, and a ~8% default rate. Metrics then describe synthetic applicants, not real loans. Kaggle's competition rules do not allow redistributing the real file, so it is never bundled.
 3. `./deploy.sh -n financial-loan-demo --deploy-model` — creates `ServingRuntime` `mlserver-runtime` (from template `mlserver-runtime-template` in `redhat-ods-applications`) and `InferenceService` `microloan-sklearn`, waits up to 300s for it to be Ready, sets `SKLEARN_API_URL` in `ConfigMap` `webapp-config`, and restarts `deployment/microloan-webapp`.
 
 Confirm it worked from the web app logs:
@@ -54,7 +56,7 @@ If a Model Registry exists, `deploy.sh` wires it into the workbench so cell 26 o
 - **Cleanup:** `./deploy.sh --delete` removes the RoleBinding by label `rhoai-toolkit/registry-access-for=<ns>`.
 - **Verify:** `.claude/skills/toolkit-ops/checks/check-notebooks.sh --demo financial-loan-demo` (`registry-auth`: 200 PASS, 401/403 FAIL missing RoleBinding, SSL FAIL CA, plain http WARN legacy).
 
-Non-interactive runs: `deploy.sh` no longer exits 1 when stdin is not a terminal and the Kaggle dataset is missing; EOF at the Kaggle token prompt is treated as "skip".
+Non-interactive runs: `deploy.sh` no longer exits 1 when stdin is not a terminal and the Kaggle dataset is missing; EOF at the Kaggle token prompt is treated as "skip" (the notebook then uses synthetic data).
 
 ## Architecture
 
