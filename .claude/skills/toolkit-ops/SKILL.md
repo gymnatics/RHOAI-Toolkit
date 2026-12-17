@@ -88,6 +88,27 @@ Use `/manual-setup-configs` for the by-hand equivalent of any step.
 On OCP < 4.22, step 3 enables `mcplifecycleoperator`, which the docs require 4.22+ for: expect
 `dsc/mcplifecycleoperator-ocp` FAIL and offer to set it `Removed`.
 
+## Tools and MCP servers beyond `oc`
+
+MCP tools are deferred: load them with `ToolSearch` (`select:mcp__rh-sc__rhkcs_search`, `+atlassian`, `+slack`) before
+calling. If a server is down, say so in one line with the fix from `~/.claude/skills/tool-router/shared-rules.md`
+(user-local, if present) and continue with the next source. Don't call `tool-router` for this domain: this skill owns it.
+
+| Need | Use | Notes |
+|---|---|---|
+| Expected state, tier, prerequisites, known issues | `rhoai-knowledge` skill → `red-hat-docs` MCP | the authority; cite URL + `lastModified` |
+| Lifecycle / support window (RHOAI, OCP, operators) | `rh-sc` `rhlifecycle_get` | exact product name |
+| Error text with no docs match | `rh-sc` `rhkcs_search`, then `atlassian` (Jira search by error text: status, fix version) | read-only; never comment without an explicit OK |
+| Has the team seen it? | `slack` MCP search (read-only) | internal context, not a support statement |
+| Has a customer hit it? | `rh-sc` `rhcase_search` | case content is confidential: never into the repo, Jira or Slack |
+| Dashboard / UI state with no API | `playwright` MCP | flags shown with the right TP/DP label, catalog entries, feature store in the dashboard, chat in Open WebUI / Playground. Log in as a non-admin user where relevance differs. Screenshots to `/tmp/toolkit-ops/`, not the repo |
+| Code behind a failing check | `graphify query` / `graphify explain`, `Explore` agent for wider sweeps | |
+| Upstream behaviour (operators, NVIDIA, KServe) | `gh` at a pinned tag, WebFetch on official upstream docs | never proof of product support |
+| Fix plan for a toolkit bug | `opus-planner` → (approval) → `sonnet-executor` | give it check id, evidence, classification |
+| Write-back | `compat-tracker`, `sonnet-scribe` | facts only, review the diff |
+
+Never paste cluster hostnames, tokens or internal material (`[case]`, `[internal]`, Slack) into Jira, Slack, commits or the repo.
+
 ## Debug loop (for every FAIL, and every WARN the user cares about)
 
 1. **Read the result**: message plus `->` hint. Find the row in `reference/debug-playbook.md`.
@@ -132,7 +153,10 @@ Details and file:line in `reference/demo-checks.md` ("Defects found"):
 - New/changed demo: edit `checks/demo-specs.conf` (and `notebook-specs.conf`), then update
   `reference/demo-checks.md`.
 - New RHOAI version: re-verify `reference/expected-state.md` with rhoai-knowledge, add the
-  `datasciencecluster-v3-3X.yaml` case in `check-platform.sh`, and extend the version gates. See
-  `/rhoai-version-bump`, which should call `checks/run-all.sh` for its test phase.
+  `datasciencecluster-v3-3X.yaml` case in `check-platform.sh`, and extend the version gates.
+  `/rhoai-version-bump` plans these edits (Phase 2) and calls these checks for its Phases 5–8: `check-infra.sh`
+  for preflight, `run-all.sh --phases infra,platform,serving,maas` after install, `check-demos.sh` /
+  `check-notebooks.sh --demo X` per demo, and this debug loop for every FAIL. Its
+  `demo-test-matrix.md` maps matrix names to `demo-specs.conf` names: keep both in sync.
 - Test offline after any change: `bash $SKILL/tests/run-tests.sh` (fake `oc`/`curl` + fixture cluster,
   asserts results and that no mutating `oc` verb was attempted). Add a fixture + assertion for new rules.
