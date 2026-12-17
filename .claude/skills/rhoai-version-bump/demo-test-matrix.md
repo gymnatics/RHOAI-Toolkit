@@ -8,6 +8,28 @@ Conventions:
 - `R()` means "the route host": `R() { oc get route "$1" -n "$2" -o jsonpath='{.spec.host}'; }`
 - Wait helper: `oc wait --for=condition=Ready pod --all -n $NS --timeout=900s`, then `oc get pods -n $NS` with no pods outside `Running|Completed`.
 - Checks marked **[refine]** are a first draft. Tighten them after the first real run and record what worked in the run log.
+- **Ready is checked by toolkit-ops**, not by hand: `bash .claude/skills/toolkit-ops/checks/check-demos.sh --demo <ops>` (plus `check-notebooks.sh --demo <ops>` for workbench demos), using the `ops` name below. Its rules live in `.claude/skills/toolkit-ops/checks/demo-specs.conf`; the **Ready** column here describes them for humans and covers the rows with no `ops` name. **Func** checks that toolkit-ops already probes are noted `(ops probe)`; the rest are run as written.
+
+### Matrix name → toolkit-ops demo name
+
+| Matrix | `ops` | Matrix | `ops` |
+|---|---|---|---|
+| maas-ratelimit | `maas-ratelimit-demo` | lightspeed | `lightspeed-demo` |
+| open-webui | `open-webui-demo` (ops probe: model list) | n8n | `n8n-demo` |
+| nemo-guardrails | `nemo-guardrails-demo` (ops probe: PII blocked, 401) + `nemo-guardrails-eval` | feast / banking | `feast-demo` (feastperms) |
+| lemonade-stand | `lemonade-stand-demo` (ops probe: one chat answered) | model-catalog | -- (inline) |
+| university-safeguard | `university-safeguard-demo` | guidellm | -- (inline) |
+| lemonade-trustyai | `lemonade-trustyai-demo` | nim | `nim-demo` |
+| financial-loan | `financial-loan-demo` | agentic-platform | `agentic-platform-demo` |
+| pipeline | `pipeline-demo` | marketing-assistant | `marketing-assistant-demo` |
+| lmeval | `lmeval-demo` | dra-gpu | `dra-gpu-demo` (+ `check-infra.sh` `gpu-dra`) |
+| automl | `automl-demo` | devspaces-claude | `devspaces-claude-demo` |
+| autorag | `autorag-demo` | codeserver-opencode-workbench | `codeserver-opencode-workbench` |
+| mlflow-tracing | `mlflow-tracing-demo` | external-model | -- (inline; MaaS rows of `check-maas.sh`) |
+
+`demo-specs.conf` also has `llamastack-demo`, which has no matrix row: `check-demos.sh` reports it SKIP unless it is deployed.
+
+Step 0 below is verified by `run-all.sh --phases platform,serving,maas` (storage, hardware profiles, MaaS models); keep the deploy commands here.
 
 ## 0. Platform prerequisites (must PASS before any demo)
 
@@ -59,6 +81,6 @@ Conventions:
 - External-provider demos need API keys in the environment. Skip them if the keys are absent and never prompt for keys inline.
 
 ## 3. Maintaining this matrix
-- When a demo is added or renamed (`demo/*/deploy.sh`, or the registry at the top of `scripts/deploy-demo-environment.sh`), add or update its row here.
-- After each run, replace **[refine]** checks that were validated with the exact command used, and copy any new failure modes into the demo README's troubleshooting section.
-- Once the rows have stabilised, build `scripts/test-demos.sh` from them (one function per row: deploy, ready, func, clean) so Phase 7 becomes deterministic.
+- When a demo is added or renamed (`demo/*/deploy.sh`, or the registry at the top of `scripts/deploy-demo-environment.sh`), update its row here **and** its rows in `toolkit-ops/checks/demo-specs.conf` (+ `notebook-specs.conf`, `reference/demo-checks.md`), then run `bash .claude/skills/toolkit-ops/tests/run-tests.sh`. Keep the mapping table in sync.
+- After each run, replace **[refine]** checks that were validated with the exact command used. If a validated Func check fits a `demo-specs.conf` `probe` type (or a new one), move it into toolkit-ops and mark it `(ops probe)` here. Copy new failure modes into the demo README's troubleshooting section and `toolkit-ops/reference/debug-playbook.md`.
+- `scripts/test-demos.sh` is superseded by `toolkit-ops/checks/run-all.sh`; don't build it.
