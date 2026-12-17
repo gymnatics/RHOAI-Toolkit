@@ -52,6 +52,19 @@ Where to look first, in order:
 | `nb:*/<nb>-import-*` | package not in image, no egress for pip | `oc exec ... pip list` | pip install / custom image / fix notebook | SC workbench image package tables |
 | `nb:*/<nb>-exec` FAIL | runtime error in a cell | the hint's `jq` command on the output notebook | fix data/env/notebook | depends on error |
 
+## RHOAI 3.6 known issues
+
+| Symptom | Cause | Evidence (read-only) | Fix | Source |
+|---|---|---|---|---|
+| `maas/kuadrant` FAIL reason `MissingDependency`, endpoints return 200 without a key | RHCL fail-open: the kuadrant operator started before Authorino/Limitador/the Gateway provider | `oc get kuadrant -A -o yaml`; `oc get gateway maas-default-gateway -n openshift-ingress` (Programmed) | After the Gateway is Programmed: `oc delete pod -n <rhcl-ns> -l app=kuadrant,control-plane=controller-manager` (needs approval; keep `app=kuadrant`, the Limitador operator also has `control-plane=controller-manager`). The installer does this via `ensure_kuadrant_not_fail_open` | RHCL 1.5 known issue |
+| After the OLM 3.5 to 3.6 upgrade dashboard / feast / model registry are `Removed` | RHAI-12854: the new operator resets component states during the upgrade | `scripts/preflight-rhoai-36-upgrade.sh` (records the states before) | Workaround (manual): scale `rhods-operator` to 0 before approving the 3.6 InstallPlan, approve, scale back to 1 after the new CSV installs, restore the recorded states (3.6 paths: `dashboard.standard`, `data.featureStore`, `aiHub`) | RHAI-12854; `scripts/preflight-rhoai-36-upgrade.sh --print-workaround` |
+| Dashboard patch rejected; `externalModels` set | RHAI-151180: the external-models flag is frozen and a CEL rule rejects the whole patch | `oc get odhdashboardconfig odh-dashboard-config -n redhat-ods-applications -o yaml` | Never write `externalModels` / `connectionTest` on 3.6; manage external models via CLI/API | RHAI-151180 |
+| GPU dashboards empty on 3.6 | RHAI-139289: DCGM metric rename is NOT fixed in 3.6.0 | `check-infra.sh` `gpu-dcgm-metrics` | `scripts/fix-dcgm-exporter-metrics.sh` | RHAI-139289 |
+| LLMInferenceService `HTTPRoutesNotReady` after adding a second model to the MaaS gateway | RHAI-147650: istiod crashes (OSSM 1.30.4) with more than one model on the MaaS gateway; no workaround known | `oc get llminferenceservice -A`; `oc get pods -n istio-system`; istiod logs | None known: keep one model per MaaS gateway on 3.6.0 for demos; track the Jira | RHAI-147650 |
+| AI Hub reports `CatalogStartupFailed` in a restricted network | RHAI-59434: AI Hub can report CatalogStartupFailed in restricted networks | `oc get aihub -A -o yaml`; `oc get pods -n rhoai-model-registries` | No toolkit fix: verify the catalog sources are reachable from the cluster; track the Jira | RHAI-59434 |
+| DSC CRD `storedVersions` still contains `v1` before the 3.6 upgrade | Old storage version | `oc get crd datascienceclusters.datasciencecluster.opendatahub.io -o jsonpath='{.status.storedVersions}'` | `rhai-cli migrate run --migration dsc.storage-version.migrate` (image `registry.redhat.io/rhoai/rhai-cli-rhel9:v3.6`) before approving the 3.6 InstallPlan | `scripts/preflight-rhoai-36-upgrade.sh` |
+| Bedrock SigV4 / Vertex AI (`oauth2`) ExternalProvider fails on 3.6.0 | RHAI-153741 (fix expected in 3.6.1) | `oc get externalprovider -A -o yaml` | Use an API-key provider (Bedrock Mantle key); `deploy-external-model.sh` blocks `oauth2`/`sigv4` on exactly 3.6.0 unless `--force` | RHAI-153741 |
+
 ## Writing findings back
 
 - Toolkit diverges from official docs (support tier, version, deprecated behaviour) → `compat-tracker`

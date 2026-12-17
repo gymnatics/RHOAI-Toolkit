@@ -51,7 +51,18 @@ detect_rhoai_version() {
         if oc get crd llminferenceservices.serving.kserve.io &>/dev/null 2>&1; then
             # LLMInferenceService CRD exists - this is 3.x
             local dsc_spec=$(oc get datasciencecluster default-dsc -o json 2>/dev/null)
-            if echo "$dsc_spec" | grep -q "modelsAsService" 2>/dev/null; then
+            # 3.6 indicators (checked first; "modelsAsService" is not a substring of
+            # "modelsAsAService", so the 3.5+ grep below would miss a v3 DSC):
+            # DSC CRD serves v3, DSC has "aiHub", or subscription channel is 3.6.
+            local dsc_v3_served=$(oc get crd datascienceclusters.datasciencecluster.opendatahub.io -o jsonpath='{.spec.versions[?(@.name=="v3")].served}' 2>/dev/null)
+            local channel36=$(oc get subscription rhods-operator -n redhat-ods-operator -o jsonpath='{.spec.channel}' 2>/dev/null)
+            if [ "$dsc_v3_served" = "true" ] || \
+               echo "$dsc_spec" | grep -q '"aiHub"' 2>/dev/null || \
+               echo "$channel36" | grep -q "3\.6" 2>/dev/null; then
+                RHOAI_VERSION="3.6.x"
+                RHOAI_MAJOR_VERSION="3"
+                RHOAI_MINOR_VERSION="6"
+            elif echo "$dsc_spec" | grep -q "modelsAsService" 2>/dev/null; then
                 local channel=$(oc get subscription rhods-operator -n redhat-ods-operator -o jsonpath='{.spec.channel}' 2>/dev/null)
 
                 # Check for 3.5-specific indicators first (most specific):
@@ -125,8 +136,126 @@ get_rhoai_major_minor() {
 }
 
 ################################################################################
+# DSC component path helpers (DSC v2 vs v3 layout)
+################################################################################
+# RHOAI 3.6 serves DataScienceCluster v3 where several components moved:
+#   dashboard -> dashboard.standard, modelregistry -> aiHub,
+#   feastoperator -> data.featureStore, modelsAsService -> aigateway.modelsAsAService,
+#   trainingoperator / llamastackoperator removed.
+# Logical names: dashboard, modelregistry, feast, maas, llamastack, trainingoperator
+
+# Print the jq path array (JSON) for a logical component. Returns 2 if the
+# component does not exist on the detected version.
+dsc_component_path() {
+    local logical="$1"
+    if is_rhoai_36_or_higher; then
+        case "$logical" in
+            dashboard)     echo '["dashboard","standard"]' ;;
+            modelregistry) echo '["aiHub"]' ;;
+            feast)         echo '["data","featureStore"]' ;;
+            maas)          echo '["aigateway","modelsAsAService"]' ;;
+            llamastack|trainingoperator) return 2 ;;
+            *) return 2 ;;
+        esac
+    else
+        case "$logical" in
+            dashboard)     echo '["dashboard"]' ;;
+            modelregistry) echo '["modelregistry"]' ;;
+            feast)         echo '["feastoperator"]' ;;
+            maas)
+                if is_rhoai_35_or_higher; then
+                    echo '["aigateway","modelsAsAService"]'
+                else
+                    echo '["kserve","modelsAsService"]'
+                fi
+                ;;
+            llamastack)    echo '["llamastackoperator"]' ;;
+            trainingoperator) echo '["trainingoperator"]' ;;
+            *) return 2 ;;
+        esac
+    fi
+}
+
+# Print the managementState of a logical component ("unset" if absent,
+# "unsupported" if the component does not exist on this version).
+dsc_component_state() {
+    local logical="$1" path
+    path=$(dsc_component_path "$logical") || { echo "unsupported"; return 0; }
+    oc get datasciencecluster default-dsc -o json 2>/dev/null | \
+        jq -r --argjson p "$path" '.spec.components | getpath($p).managementState // "unset"' 2>/dev/null || echo "unset"
+}
+
+# Patch the managementState of a logical component (merge patch built with jq).
+dsc_set_component_state() {
+    local logical="$1" state="$2" path
+    path=$(dsc_component_path "$logical") || return 2
+    jq -n --argjson p "$path" --arg s "$state" \
+        '{spec:{components:{}}} | setpath(["spec","components"]+$p+["managementState"]; $s)' | \
+        oc patch datasciencecluster default-dsc --type=merge --patch-file /dev/stdin
+}
+
+# Print the DSC status condition type that reports readiness of a component.
+dsc_condition_name() {
+    local logical="$1"
+    if is_rhoai_36_or_higher; then
+        case "$logical" in
+            modelregistry) echo "AIHubReady" ;;
+            feast)         echo "DataReady" ;;
+            maasportal)    echo "MaaSPortalAvailable" ;;
+            *) return 2 ;;
+        esac
+    else
+        case "$logical" in
+            modelregistry) echo "ModelRegistryReady" ;;
+            feast)         echo "FeastOperatorReady" ;;
+            *) return 2 ;;
+        esac
+    fi
+}
+
+################################################################################
 # Version Comparison Functions
 ################################################################################
+
+# Generic numeric comparison: rhoai_version_ge X.Y
+# Returns 0 if detected RHOAI version >= X.Y. Returns 1 for non-numeric
+# detections ("3.x", "unknown", "2.x" vs 3.y is numeric and handled normally).
+# Accepts "3.5.x" style detected versions (only major/minor are compared).
+rhoai_version_ge() {
+    local want_major="${1%%.*}"
+    local want_minor="${1#*.}"
+    want_minor="${want_minor%%.*}"
+    detect_rhoai_version >/dev/null 2>&1
+    case "$RHOAI_VERSION" in
+        *[!0-9.x]*|"") return 1 ;;
+    esac
+    case "$RHOAI_MINOR_VERSION" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    case "$RHOAI_MAJOR_VERSION" in
+        ""|*[!0-9]*) return 1 ;;
+    esac
+    # "3.x" (no usable minor) is treated as unknown
+    case "$RHOAI_VERSION" in
+        *.x)
+            # Only "N.M.x" is usable; "N.x" is not
+            case "${RHOAI_VERSION%.x}" in
+                *.*) : ;;
+                *) return 1 ;;
+            esac
+            ;;
+    esac
+    if [ "$RHOAI_MAJOR_VERSION" -gt "$want_major" ]; then
+        return 0
+    elif [ "$RHOAI_MAJOR_VERSION" -eq "$want_major" ] && [ "$RHOAI_MINOR_VERSION" -ge "$want_minor" ]; then
+        return 0
+    fi
+    return 1
+}
+
+# Check if RHOAI version is 3.6 or higher
+# Returns: 0 if >= 3.6, 1 otherwise
+is_rhoai_36_or_higher() { rhoai_version_ge 3.6; }
 
 # Check if RHOAI version is 3.5 or higher
 # Returns: 0 if >= 3.5, 1 otherwise
@@ -738,7 +867,7 @@ print_rhoai_info() {
     fi
     
     # Check key components
-    local feast_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.feastoperator.managementState}' 2>/dev/null || echo "Unknown")
+    local feast_state=$(dsc_component_state feast 2>/dev/null || echo "Unknown")
     local kserve_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.kserve.managementState}' 2>/dev/null || echo "Unknown")
     
     echo ""
@@ -759,7 +888,8 @@ print_rhoai_info() {
     fi
     
     if is_rhoai_33_or_higher; then
-        local maas_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.kserve.modelsAsService.managementState}' 2>/dev/null || echo "Unknown")
+        # 3.5+: aigateway.modelsAsAService (3.6: same path); 3.3/3.4: kserve.modelsAsService
+        local maas_state=$(dsc_component_state maas 2>/dev/null || echo "Unknown")
         local maas_label="MaaS"
         if is_rhoai_34_or_higher; then
             maas_label="MaaS (GA)"

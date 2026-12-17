@@ -1,0 +1,39 @@
+# RHCL 1.5.1+ Operator for RHOAI 3.6 MaaS
+#
+# Follows the RHOAI 3.6 MaaS prerequisite pattern (same layout as 3.5):
+#   RHCL Operator in openshift-operators; Kuadrant CR in kuadrant-system with ready status.
+#
+# RHCL 1.5 notes:
+#   - Use RHCL >= 1.5.1 via the `stable-1.5` channel. The plain `stable` channel still resolves
+#     to RHCL 1.4.x (1.4.3 on the 2026-12 catalog, which has the fail-open bug). Automatic approval.
+#   - Exactly ONE Kuadrant CR may exist on the cluster (more than one breaks reconciliation).
+#   - RHCL 1.5 targets OpenShift 4.20+ (the toolkit only warns on older OCP, it does not block).
+#   - The Kuadrant operator needs more memory in 1.5; limits are raised via the Subscription
+#     spec.config.resources below (2Gi limit / 512Mi request).
+#   - Known issue: RHCL can fail OPEN if the kuadrant operator starts before Authorino /
+#     Limitador / the Gateway provider. After the MaaS gateway is Programmed, if Kuadrant
+#     reports MissingDependency, restart the controller:
+#       oc delete pod -n openshift-operators -l app=kuadrant,control-plane=controller-manager
+#     (setup-maas.sh does this via ensure_kuadrant_not_fail_open).
+#
+# openshift-operators already has a default OperatorGroup - no need to create one.
+# Kuadrant CR is created separately via kuadrant-instance.yaml in kuadrant-system.
+# Prerequisites: cert-manager Operator 1.18+
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: rhcl-operator
+  namespace: openshift-operators
+spec:
+  channel: stable-1.5
+  installPlanApproval: Automatic
+  name: rhcl-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  config:
+    resources:
+      limits:
+        memory: 2Gi
+      requests:
+        memory: 512Mi

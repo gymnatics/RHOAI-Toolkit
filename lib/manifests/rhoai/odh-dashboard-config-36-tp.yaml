@@ -1,0 +1,33 @@
+# OdhDashboardConfig merge patch for RHOAI 3.6 - Technology Preview flags
+# Applied after odh-dashboard-config-36-base.yaml when --enable-tp-features is set.
+#
+# Intentionally excluded:
+#   - the external-models flag: frozen; RHAI-151180 rejects the whole patch on 3.6
+#   - the connection-test flag: removed from the CRD in 3.6
+#   - the external vector stores flag: moved Technology Preview -> Developer Preview in 3.6
+#   - workbenchesV2    : dev-only (UI label "Dev Preview")
+#   - dataConnectHub   : the dashboard labels its "Connections" page "Dev Preview" in 3.6
+#                        (odh-dashboard rhoai-3.6 packages/data-connect-hub), so it is not a TP flag
+spec:
+  dashboardConfig:
+    observabilityDashboard: true
+    guardrails: true
+    featureStoreAdmin: true
+    toolCalling: true
+    genAiTracing: true
+    llmdTemplates: true
+    llmGatewayField: true
+    mcpRegistry: true
+    deploymentWizardYAMLViewer: true
+    aiAssetCustomEndpoints: true
+    globalProjectPrompts: true
+    # New TP flags in 3.6
+    skillRegistry: true
+    genAiImageUpload: true
+    genAiAudioUpload: true
+    genAiAgentDeployment: true
+    genAiMcpRegistryServers: true
+    modelCapabilities: true
+    inferencePriorityField: true
+    dataRegistry: true
+    hardwareProfileDRA: true

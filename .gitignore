@@ -107,3 +107,7 @@ demo/nemo-guardrails-demo/eval/reports/
 
 # Test/health reports contain cluster hostnames and namespaces: keep local, never commit
 docs/test-reports/
+
+# Local session handoff (may reference test clusters; never commit)
+handoff.md
+HANDOFF.md

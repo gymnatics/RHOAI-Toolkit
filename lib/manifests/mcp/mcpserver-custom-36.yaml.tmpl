@@ -1,0 +1,17 @@
+# Custom (bring-your-own-image) MCP server for RHOAI 3.6+ (MCPServer v1beta1).
+# Why: 3.6 MCPServer CRD stores v1beta1 (v1alpha1 is deprecated); storage schema changed.
+# Render: envsubst '${MCP_NAME} ${NAMESPACE} ${MCP_IMAGE} ${MCP_PORT}'
+apiVersion: mcp.x-k8s.io/v1beta1
+kind: MCPServer
+metadata:
+  name: ${MCP_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    opendatahub.io/dashboard: "true"
+spec:
+  source:
+    type: ContainerImage
+    containerImage:
+      ref: ${MCP_IMAGE}
+  config:
+    port: ${MCP_PORT}

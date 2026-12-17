@@ -27,11 +27,10 @@ help:
 	@echo -e "$(CYAN)╚════════════════════════════════════════════════════════════════╝$(NC)"
 	@echo ""
 	@echo -e "$(YELLOW)Installation:$(NC)"
-	@echo "  make setup-rhoai-35        Install RHOAI 3.5 with all prerequisites [Recommended]"
-	@echo "  make setup-rhoai-34        Install RHOAI 3.4 with all prerequisites"
+	@echo "  make setup-rhoai-36        Install RHOAI 3.6 with all prerequisites [Recommended]"
+	@echo "  make setup-rhoai-35        Install RHOAI 3.5 with all prerequisites [EUS]"
 	@echo "  make setup-users           Create demo users with htpasswd + groups"
 	@echo "  make manage-users          Create users + assign ClusterRoles (interactive)"
-	@echo "  make setup-rhoai-33        Install RHOAI 3.3 with all prerequisites [Legacy/deprecated]"
 	@echo "  make setup-rhoai           Install RHOAI 3.0 with all operators"
 	@echo "  make setup-operators       Install only operators (NFD, GPU, Kueue, LWS)"
 	@echo "  make setup-llmd            Setup llm-d infrastructure (Gateway, LWS, Kuadrant)"
@@ -94,17 +93,21 @@ interactive:
 # Installation Targets
 # =============================================================================
 
+.PHONY: setup-rhoai-36
+setup-rhoai-36:
+	@echo -e "$(GREEN)▶ Installing RHOAI 3.6...$(NC)"
+	@$(BASE)/scripts/install-rhoai-36.sh
+	@echo -e "$(GREEN)✓ RHOAI 3.6 installation complete$(NC)"
+
 .PHONY: setup-rhoai-35
 setup-rhoai-35:
-	@echo -e "$(GREEN)▶ Installing RHOAI 3.5...$(NC)"
+	@echo -e "$(GREEN)▶ Installing RHOAI 3.5 (EUS)...$(NC)"
 	@$(BASE)/scripts/install-rhoai-35.sh
 	@echo -e "$(GREEN)✓ RHOAI 3.5 installation complete$(NC)"
 
-.PHONY: setup-rhoai-34
-setup-rhoai-34:
-	@echo -e "$(GREEN)▶ Installing RHOAI 3.4...$(NC)"
-	@$(BASE)/scripts/install-rhoai-34.sh
-	@echo -e "$(GREEN)✓ RHOAI 3.4 installation complete$(NC)"
+# RHOAI 3.4 reached end of life on 2026-11-16 and 3.3 on 2026-10-05; there are no
+# setup-rhoai-34 / setup-rhoai-33 targets. The EOL 3.4 installer is kept (unsupported)
+# in legacy/scripts/install-rhoai-34.sh -- see legacy/README.md.
 
 .PHONY: setup-users
 setup-users:
@@ -115,14 +118,6 @@ setup-users:
 .PHONY: manage-users
 manage-users:
 	@$(BASE)/rhoai-toolkit.sh setup users $(ARGS)
-
-.PHONY: setup-rhoai-33
-setup-rhoai-33:
-	@echo -e "$(YELLOW)⚠ RHOAI 3.3 is legacy/deprecated -- kept for existing 3.3 clusters only.$(NC)"
-	@echo -e "$(YELLOW)  Prefer 'make setup-rhoai-34' or 'make setup-rhoai-35' for new installs.$(NC)"
-	@echo -e "$(GREEN)▶ Installing RHOAI 3.3...$(NC)"
-	@$(BASE)/scripts/install-rhoai-33.sh
-	@echo -e "$(GREEN)✓ RHOAI 3.3 installation complete$(NC)"
 
 .PHONY: setup-rhoai
 setup-rhoai: setup-operators

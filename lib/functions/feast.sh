@@ -9,6 +9,7 @@
 _FEAST_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$_FEAST_LIB_DIR/lib/utils/colors.sh" 2>/dev/null || true
 source "$_FEAST_LIB_DIR/lib/utils/common.sh" 2>/dev/null || true
+source "$_FEAST_LIB_DIR/lib/utils/rhoai-version.sh" 2>/dev/null || true
 
 ################################################################################
 # Feature Store (Feast) Functions
@@ -16,7 +17,9 @@ source "$_FEAST_LIB_DIR/lib/utils/common.sh" 2>/dev/null || true
 
 # Check if Feast operator is enabled
 check_feast_operator() {
-    local feast_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.feastoperator.managementState}' 2>/dev/null || echo "Unknown")
+    # DSC path is version-aware: feastoperator (< 3.6) / data.featureStore (>= 3.6)
+    local feast_state
+    feast_state=$(dsc_component_state feast 2>/dev/null || echo "Unknown")
     
     if [[ "$feast_state" == "Managed" ]]; then
         return 0
@@ -34,9 +37,8 @@ enable_feast_operator() {
         return 0
     fi
     
-    print_step "Patching DataScienceCluster to enable feastoperator..."
-    oc patch datasciencecluster default-dsc --type='merge' \
-        -p '{"spec":{"components":{"feastoperator":{"managementState":"Managed"}}}}'
+    print_step "Patching DataScienceCluster to enable Feast (feastoperator / data.featureStore on 3.6+)..."
+    dsc_set_component_state feast Managed
     
     if [ $? -eq 0 ]; then
         print_success "Feast operator enabled"
@@ -113,7 +115,9 @@ deploy_banking_demo() {
     
     # Get namespace
     if [ -z "$namespace" ]; then
-        local current_ns=$(oc project -q 2>/dev/null || echo "banking")
+        local current_ns=$(oc project -q 2>/dev/null || echo "feast-demo")
+        # Never default into a system namespace
+        case "$current_ns" in default|openshift*|kube-*|redhat-ods-*) current_ns="feast-demo" ;; esac
         read -p "Enter namespace for banking demo [$current_ns]: " namespace
         namespace=${namespace:-$current_ns}
     fi
@@ -600,7 +604,8 @@ show_feast_status() {
     fi
     
     # Check if Feast operator is enabled
-    local feast_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.feastoperator.managementState}' 2>/dev/null || echo "Unknown")
+    local feast_state
+    feast_state=$(dsc_component_state feast 2>/dev/null || echo "Unknown")
     echo ""
     echo -e "Feast Operator: ${CYAN}$feast_state${NC}"
     echo ""

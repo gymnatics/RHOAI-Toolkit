@@ -58,11 +58,17 @@ fi
 if [ -z "$OCP_VERSION" ]; then
     record infra ocp-version WARN "Could not read ClusterVersion"
 else
-    # 3.5 Supported Configurations: 4.19.9+ to 4.22; the 3.5 install guide text says 4.19 to 4.20 (doc conflict, SC governs)
-    if ver_ge "$OCP_VERSION" "4.19.9" && ! ver_ge "$OCP_MINOR" "4.23"; then
-        record infra ocp-version PASS "OpenShift $OCP_VERSION (RHOAI 3.5 SC: 4.19.9 to 4.22)"
+    # OCP window per RHOAI minor. 3.5 Supported Configurations: 4.19.9+ to 4.22 (the 3.5 install guide
+    # text says 4.19 to 4.20: doc conflict, SC governs). 3.6 bundle index: 4.19.9 to 4.22 (unconfirmed
+    # against the 3.6 SC page; R6) -- both currently share the same window.
+    case "$RHOAI_MM" in
+        3.6) ocp_win_rhoai="3.6"; ocp_win_lo="4.19.9"; ocp_win_hi_excl="4.23"; ocp_win_hi_txt="4.22" ;;
+        *)   ocp_win_rhoai="3.5"; ocp_win_lo="4.19.9"; ocp_win_hi_excl="4.23"; ocp_win_hi_txt="4.22" ;;
+    esac
+    if ver_ge "$OCP_VERSION" "$ocp_win_lo" && ! ver_ge "$OCP_MINOR" "$ocp_win_hi_excl"; then
+        record infra ocp-version PASS "OpenShift $OCP_VERSION (RHOAI $ocp_win_rhoai SC: $ocp_win_lo to $ocp_win_hi_txt)"
     else
-        record infra ocp-version FAIL "OpenShift $OCP_VERSION outside RHOAI 3.5 supported range 4.19.9 to 4.22" "Check access.redhat.com/articles/rhoai-supported-configs"
+        record infra ocp-version FAIL "OpenShift $OCP_VERSION outside RHOAI $ocp_win_rhoai supported range $ocp_win_lo to $ocp_win_hi_txt" "Check access.redhat.com/articles/rhoai-supported-configs"
     fi
     ver_ge "$OCP_MINOR" "4.20" || record infra ocp-llmd WARN "OpenShift $OCP_MINOR < 4.20: Distributed Inference with llm-d (and MaaS) requires 4.20+" "Use InferenceService (vLLM) instead, or upgrade OCP"
     ver_ge "$OCP_MINOR" "4.22" || record infra ocp-mcp-lco INFO "OpenShift $OCP_MINOR < 4.22: MCP Lifecycle Operator (TP) requires 4.22+"
@@ -181,12 +187,15 @@ if [ -n "$gpu_csv_json" ]; then
     dcgm_exp=""
     case "${dcgm_img%%@*}" in *:*) case "$dcgm_tag" in */*) ;; *) dcgm_exp="$(echo "$dcgm_tag" | cut -d- -f2)" ;; esac ;; esac
     dcgm_rv="$(echo "${RHOAI_CSV_VERSION:-}" | cut -d. -f1-2)"
+    # First RHOAI minor that fixes RHAI-139289. Empty = not fixed in any released version (3.6.0 does NOT
+    # fix it). Set e.g. DCGM_FIXED_IN=3.7 once a release is confirmed to carry the fix.
+    DCGM_FIXED_IN="${DCGM_FIXED_IN:-}"
     dcgm_pinned=false; { [ -n "$dcgm_ov_ver" ] || [ -n "$dcgm_pin_ann" ]; } && dcgm_pinned=true
     dcgm_fixhint="scripts/fix-dcgm-exporter-metrics.sh (pins 4.6.1-4.8.4-distroless; --revert undoes), then scripts/deploy-dashboards.sh --dashboard dcgm"
     if [ -z "$dcgm_exp" ]; then
         record infra gpu-dcgm-metrics SKIP "dcgm-exporter image/version not determinable (GPU Operator ${dcgm_csv_ver:-unknown})"
     elif ver_ge "$dcgm_exp" "4.9.0"; then
-        if [ -z "$dcgm_rv" ] || ! ver_ge "$dcgm_rv" "3.6"; then
+        if [ -z "$DCGM_FIXED_IN" ] || [ -z "$dcgm_rv" ] || ! ver_ge "$dcgm_rv" "$DCGM_FIXED_IN"; then
             record infra gpu-dcgm-metrics WARN "dcgm-exporter $dcgm_exp (GPU Operator ${dcgm_csv_ver:-unknown}) renamed DCGM metrics; RHOAI ${RHOAI_CSV_VERSION:-unknown} GPU dashboards show no data (RHAI-139289, KCS 7150817)" "$dcgm_fixhint"
         else
             record infra gpu-dcgm-metrics INFO "dcgm-exporter $dcgm_exp renamed DCGM metrics; RHOAI ${RHOAI_CSV_VERSION} should include the RHAI-139289 fix - confirm the GPU dashboards show data"
@@ -194,7 +203,7 @@ if [ -n "$gpu_csv_json" ]; then
     elif [ "$dcgm_pinned" = "true" ]; then
         if [[ "$dcgm_csv_ver" != 26.7.* ]]; then
             record infra gpu-dcgm-metrics WARN "dcgm-exporter pinned (${dcgm_ov_ver:-annotation}) but GPU Operator is ${dcgm_csv_ver:-unknown}; re-validate the pin" "scripts/fix-dcgm-exporter-metrics.sh --status; scripts/fix-dcgm-exporter-metrics.sh --revert if no longer needed"
-        elif [ -n "$dcgm_rv" ] && ver_ge "$dcgm_rv" "3.6"; then
+        elif [ -n "$DCGM_FIXED_IN" ] && [ -n "$dcgm_rv" ] && ver_ge "$dcgm_rv" "$DCGM_FIXED_IN"; then
             record infra gpu-dcgm-metrics INFO "dcgm-exporter pinned to ${dcgm_ov_ver:-$dcgm_exp}; RHOAI $RHOAI_CSV_VERSION may no longer need the pin (RHAI-139289)" "scripts/fix-dcgm-exporter-metrics.sh --revert"
         else
             record infra gpu-dcgm-metrics PASS "dcgm-exporter pinned to ${dcgm_ov_ver:-$dcgm_exp} (RHAI-139289 workaround)"

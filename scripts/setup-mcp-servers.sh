@@ -28,6 +28,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 MANIFEST_DIR="$ROOT_DIR/lib/manifests"
 
 source "$ROOT_DIR/lib/utils/colors.sh"
+source "$ROOT_DIR/lib/utils/rhoai-version.sh"
 
 NAMESPACE="ai-tenants"
 DELETE_MODE=false
@@ -100,42 +101,17 @@ deploy_openshift_mcp() {
 
     print_step "Deploying OpenShift MCP Server..."
 
-    cat <<EOF | oc apply -f -
-apiVersion: mcp.x-k8s.io/v1alpha1
-kind: MCPServer
-metadata:
-  name: oc-mcp-server
-  namespace: ${NAMESPACE}
-  labels:
-    opendatahub.io/dashboard: "true"
-spec:
-  source:
-    type: ContainerImage
-    containerImage:
-      ref: ${image}
-  config:
-    port: 8080
-    path: /mcp
-    arguments:
-      - "--config"
-      - "/etc/mcp-config/config.toml"
-      - "--port"
-      - "8080"
-      - "--toolsets"
-      - "core,config,openshift,observability"
-    storage:
-      - name: config
-        mountPath: /etc/mcp-config
-        volumeSource:
-          configMap:
-            name: openshift-mcp-server-config
-EOF
+    local tmpl="$MANIFEST_DIR/mcp/mcpserver-openshift-35.yaml.tmpl"
+    is_rhoai_36_or_higher && tmpl="$MANIFEST_DIR/mcp/mcpserver-openshift-36.yaml.tmpl"
+    NAMESPACE="$NAMESPACE" MCP_IMAGE="$image" envsubst '${NAMESPACE} ${MCP_IMAGE}' < "$tmpl" | oc apply -f -
 
     # Wait for pod
-    print_info "Waiting for MCP server pod..."
+    # Wait on the MCPServer's own Available condition (the MCP Lifecycle Operator labels the
+    # pods app=mcp-server,mcp-server=<name>, not app.kubernetes.io/name, so a pod-label wait misses them).
+    print_info "Waiting for MCP server to become Available..."
     local elapsed=0
-    while [ $elapsed -lt 90 ]; do
-        if oc get pods -n "$NAMESPACE" -l app.kubernetes.io/name=oc-mcp-server --no-headers 2>/dev/null | grep -q Running; then
+    while [ $elapsed -lt 180 ]; do
+        if [ "$(oc get mcpserver oc-mcp-server -n "$NAMESPACE" -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null)" = "True" ]; then
             print_success "OpenShift MCP Server running"
             break
         fi
@@ -143,7 +119,7 @@ EOF
         elapsed=$((elapsed + 10))
     done
 
-    if [ $elapsed -ge 90 ]; then
+    if [ $elapsed -ge 180 ]; then
         print_warning "MCP server not ready yet — check: oc get mcpserver -n $NAMESPACE"
     fi
 
@@ -174,7 +150,7 @@ if [ "$NON_INTERACTIVE" = true ]; then
 else
     echo ""
     echo "Available MCP servers:"
-    echo "  1) OpenShift Cluster MCP Server (core, config, openshift, observability toolsets)"
+    echo "  1) OpenShift Cluster MCP Server (core, config, openshift, observability/metrics toolsets)"
     echo "  2) Custom MCP Server (bring your own image)"
     echo ""
     read -p "Which MCP server to deploy? (1/2, default: 1): " choice
@@ -190,22 +166,10 @@ else
             read -p "Enter port (default 8080): " custom_port
             custom_port="${custom_port:-8080}"
 
-            cat <<EOF | oc apply -f -
-apiVersion: mcp.x-k8s.io/v1alpha1
-kind: MCPServer
-metadata:
-  name: ${custom_name}
-  namespace: ${NAMESPACE}
-  labels:
-    opendatahub.io/dashboard: "true"
-spec:
-  source:
-    type: ContainerImage
-    containerImage:
-      ref: ${custom_image}
-  config:
-    port: ${custom_port}
-EOF
+            local_tmpl="$MANIFEST_DIR/mcp/mcpserver-custom-35.yaml.tmpl"
+            is_rhoai_36_or_higher && local_tmpl="$MANIFEST_DIR/mcp/mcpserver-custom-36.yaml.tmpl"
+            NAMESPACE="$NAMESPACE" MCP_NAME="$custom_name" MCP_IMAGE="$custom_image" MCP_PORT="$custom_port" \
+                envsubst '${MCP_NAME} ${NAMESPACE} ${MCP_IMAGE} ${MCP_PORT}' < "$local_tmpl" | oc apply -f -
             print_success "Custom MCP Server '${custom_name}' created"
             ;;
         *)

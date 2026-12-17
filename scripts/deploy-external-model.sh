@@ -98,7 +98,7 @@ TIMEOUT=120; YES=false; FORCE=false
 #| Behaviour:
 #|   --dry-run                    render to stdout (or --output-dir); never renders the Secret
 #|   --output-dir <dir>           with --dry-run: one file per object plus kustomization.yaml
-#|   --rhoai-version <3.4|3.5>    skip cluster version detection
+#|   --rhoai-version <3.4|3.5|3.6> skip cluster version detection
 #|   --delete                     remove the model (needs --name or --provider <preset>)
 #|   --keep-provider              with --delete: keep ExternalProvider and secret
 #|   --list-providers             show presets, built-in provider types, apiFormat and auth.type values
@@ -232,25 +232,29 @@ EM_MAAS_NAMESPACE="${F_MAAS_NAMESPACE:-models-as-a-service}"
 ################################################################################
 if [ -n "$F_RHOAI_VERSION" ]; then
     if ! printf '%s' "$F_RHOAI_VERSION" | grep -Eq '^[0-9]+\.[0-9]+$'; then
-        print_error "--rhoai-version must look like 3.4 or 3.5"
+        print_error "--rhoai-version must look like 3.4, 3.5 or 3.6"
         exit 1
     fi
     export RHOAI_VERSION="${F_RHOAI_VERSION}.0"
     export RHOAI_MAJOR_VERSION="${F_RHOAI_VERSION%%.*}"
     export RHOAI_MINOR_VERSION="${F_RHOAI_VERSION#*.}"
+    EM_VERSION_PRECISE=false   # X.Y only: the patch level is unknown
     LOGGED_IN=false
     oc whoami --request-timeout=5s &>/dev/null && LOGGED_IN=true
 else
     LOGGED_IN=false
+    EM_VERSION_PRECISE=false
     oc whoami --request-timeout=5s &>/dev/null && LOGGED_IN=true
     if [ "$LOGGED_IN" = true ]; then
         detect_rhoai_version 1>&2 2>/dev/null || true
+        # A full X.Y.Z (e.g. from the installed CSV) lets the 3.6.0-only gates below be exact
+        if printf '%s' "$RHOAI_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then EM_VERSION_PRECISE=true; fi
         if [ -z "$RHOAI_MAJOR_VERSION" ] || [ "$RHOAI_MAJOR_VERSION" = "0" ] || [ "$RHOAI_VERSION" = "unknown" ]; then
             if oc get crd externalproviders.inference.opendatahub.io &>/dev/null; then
                 print_warning "RHOAI version detection failed; ExternalProvider CRD present -> assuming 3.5+ path"
                 export RHOAI_VERSION="3.5.0"; export RHOAI_MAJOR_VERSION=3; export RHOAI_MINOR_VERSION=5
             else
-                print_error "Could not detect the RHOAI version and the ExternalProvider CRD is absent. Pass --rhoai-version 3.4|3.5."
+                print_error "Could not detect the RHOAI version and the ExternalProvider CRD is absent. Pass --rhoai-version 3.4|3.5|3.6."
                 exit 1
             fi
         fi
@@ -271,6 +275,8 @@ if is_rhoai_35_or_higher 2>/dev/null; then IS_35=true; fi
 EM_IS_35="$IS_35"
 
 if [ "$IS_35" = true ]; then
+    # ipp-managed label is kept on 3.6 too: payload-processing (IPP) is absent on fresh
+    # 3.6 installs, but the label is harmless and still selects the secret for the provider.
     MANAGED_LABEL="inference.llm-d.ai/ipp-managed=true"
 else
     MANAGED_LABEL="inference.networking.k8s.io/bbr-managed=true"
@@ -517,7 +523,23 @@ if [ "$IS_35" != true ] && [ "$FORCE" != true ]; then
     fi
 fi
 
-print_info "External models are Technology Preview in RHOAI 3.4 and 3.5."
+# RHOAI 3.6.0 only (RHAI-153741, fix expected in 3.6.1): ExternalProvider oauth2 / sigv4 auth
+# (Vertex AI, native Bedrock SigV4) does not work. Block unless --force when the version is
+# exactly 3.6.0; warn when 3.6 is known only as X.Y (patch level unknown). 3.6.1+ and 3.5 pass.
+if is_rhoai_36_or_higher 2>/dev/null && { [ "$EM_AUTH_TYPE" = "oauth2" ] || [ "$EM_AUTH_TYPE" = "sigv4" ]; }; then
+    if [ "$EM_VERSION_PRECISE" = true ] && [ "$RHOAI_VERSION" = "3.6.0" ]; then
+        if [ "$FORCE" != true ]; then
+            print_error "auth type '$EM_AUTH_TYPE' (Bedrock SigV4 / Vertex AI OAuth2) does not work on RHOAI 3.6.0 (RHAI-153741, fix expected in 3.6.1)."
+            print_error "Use an API-key provider (e.g. the bedrock preset with a Bedrock API key) or pass --force to render anyway."
+            exit 1
+        fi
+        print_warning "--force: rendering auth type '$EM_AUTH_TYPE' on RHOAI 3.6.0 (RHAI-153741); expect the provider to fail."
+    elif [ "$RHOAI_VERSION" = "3.6.0" ] || [ "$EM_VERSION_PRECISE" != true ]; then
+        print_warning "auth type '$EM_AUTH_TYPE' is broken on RHOAI 3.6.0 (RHAI-153741, fix expected in 3.6.1); patch level not determined, verify your version."
+    fi
+fi
+
+print_info "External models are Technology Preview in RHOAI 3.4 and 3.5; on 3.6 they are served via ExternalProvider/ExternalModel."
 if [ -n "$EM_P_NOTE" ]; then print_warning "Preset '$PRESET': $EM_P_NOTE"; fi
 
 NS_MANIFEST="$EM_MANIFEST_ROOT/namespace.yaml"
@@ -694,7 +716,10 @@ else
     print_info "(3.4 per-model path not re-verified by this script)"
 fi
 
-if [ "$IS_35" = true ]; then
+if is_rhoai_36_or_higher 2>/dev/null; then
+    echo ""
+    print_info "RHOAI 3.6: the dashboard externalModels flag is frozen (RHAI-151180); the toolkit does not set it. Manage external models via CLI/API."
+elif [ "$IS_35" = true ]; then
     DASH=$(oc get odhdashboardconfig -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.spec.dashboardConfig.externalModels}{"\n"}{end}' 2>/dev/null || true)
     echo "$DASH" | while read -r dns dname dval; do
         if [ -n "$dname" ] && [ "$dval" = "false" ]; then

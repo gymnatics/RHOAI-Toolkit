@@ -639,8 +639,8 @@ run_complete_workshop_setup() {
         return 0
     fi
 
-    print_header "Step 1/9: Installing RHOAI 3.4"
-    "$ROOT_DIR/scripts/install-rhoai-34.sh" --skip-admin-user --setup-users --num-users "$user_count"
+    print_header "Step 1/9: Installing RHOAI 3.6"
+    "$ROOT_DIR/scripts/install-rhoai-36.sh" --skip-admin-user --setup-users --num-users "$user_count"
 
     print_header "Step 2/10: Installing Web Terminal"
     install_web_terminal

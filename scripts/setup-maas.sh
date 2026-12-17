@@ -90,12 +90,13 @@ while [[ $# -gt 0 ]]; do
         --rhoai-version)
             # Explicit version override for the pre-RHOAI installer call (phases
             # 1-2 run before the DataScienceCluster exists, so detect_rhoai_version's
-            # cluster-state detection has nothing to inspect yet). install-rhoai-34.sh
-            # and install-rhoai-35.sh already know their own target version.
+            # cluster-state detection has nothing to inspect yet). legacy/scripts/install-rhoai-34.sh,
+            # install-rhoai-35.sh (EUS) and install-rhoai-36.sh already know their own target version.
             case "$2" in
+                3.6|3.6.x) RHOAI_VERSION="3.6.x"; RHOAI_MAJOR_VERSION="3"; RHOAI_MINOR_VERSION="6" ;;
                 3.5|3.5.x) RHOAI_VERSION="3.5.x"; RHOAI_MAJOR_VERSION="3"; RHOAI_MINOR_VERSION="5" ;;
                 3.4|3.4.x) RHOAI_VERSION="3.4.x"; RHOAI_MAJOR_VERSION="3"; RHOAI_MINOR_VERSION="4" ;;
-                *) echo "Unsupported --rhoai-version: $2 (expected 3.4 or 3.5)"; exit 1 ;;
+                *) echo "Unsupported --rhoai-version: $2 (expected 3.4, 3.5 or 3.6)"; exit 1 ;;
             esac
             shift 2
             ;;
@@ -108,11 +109,11 @@ while [[ $# -gt 0 ]]; do
             echo "Usage: $0 [--from-phase N] [--to-phase N] [--diagnose] [--enable-redis] [--enable-observability] [--enable-usage-logging] [--postgres-connection URL]"
             echo "  --from-phase N          Resume from phase N (1-5, RHOAI 3.4+ only)"
             echo "  --to-phase N            Stop after phase N (1-5, RHOAI 3.4+ only, default 5)"
-            echo "  --called-from-installer Internal flag used by install-rhoai-34.sh/install-rhoai-35.sh"
+            echo "  --called-from-installer Internal flag used by install-rhoai-36.sh, install-rhoai-35.sh (EUS) and legacy/scripts/install-rhoai-34.sh"
             echo "                          to delegate MaaS setup to this script. Skips prerequisite"
             echo "                          checks and final usage banner (caller handles both); reuses"
             echo "                          CLUSTER_DOMAIN/RHOAI_VERSION env vars if already exported."
-            echo "  --rhoai-version X.Y     Explicit RHOAI version (3.4 or 3.5) -- used by the installers'"
+            echo "  --rhoai-version X.Y     Explicit RHOAI version (3.4, 3.5 or 3.6) -- used by the installers'"
             echo "                          pre-RHOAI call (phases 1-2), before RHOAI/DSC exist on the"
             echo "                          cluster for auto-detection to inspect."
             echo "  --diagnose              Run scripts/diagnose-maas.sh after setup"
@@ -121,7 +122,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --enable-observability  Configure DSCI monitoring (metrics + tracing) and,"
             echo "                          on RHOAI 3.5+, enable MaaS usage-telemetry capture."
             echo "                          Requires Tempo/OpenTelemetry/COO operators --"
-            echo "                          use scripts/install-rhoai-35.sh for the full"
+            echo "                          use scripts/install-rhoai-36.sh (or install-rhoai-35.sh) for the full"
             echo "                          observability stack (Perses dashboards, Grafana)."
             echo "  --enable-usage-logging  Enable log-based MaaS usage dashboards (RHOAI 3.5+"
             echo "                          only -- Loki Operator + MinIO/S3 + LokiStack, for"
@@ -140,7 +141,7 @@ done
 
 check_common_prerequisites() {
     if [ "$CALLED_FROM_INSTALLER" = true ]; then
-        # Caller (install-rhoai-34.sh / install-rhoai-35.sh) already verified oc
+        # Caller (legacy/scripts/install-rhoai-34.sh / install-rhoai-35.sh) already verified oc
         # login and RHOAI installation, and typically exports CLUSTER_DOMAIN before
         # calling this script. detect_rhoai_version() is a no-op if RHOAI_VERSION
         # is already set (also commonly pre-exported by the caller).
@@ -267,7 +268,16 @@ phase1_rhcl() {
 
     if [ "$HAS_RHCL" != true ]; then
         print_step "Installing RHCL operator..."
-        if is_rhoai_35_or_higher; then
+        if is_rhoai_36_or_higher; then
+            # RHCL >= 1.5.1 with a 2Gi kuadrant memory limit (rhcl-operator-36.yaml)
+            local ocp_ver ocp_minor
+            ocp_ver=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' 2>/dev/null)
+            ocp_minor=$(echo "$ocp_ver" | cut -d. -f2)
+            if [ -n "$ocp_minor" ] && [ "$ocp_minor" -lt 20 ] 2>/dev/null; then
+                print_warning "RHCL 1.5 (RHOAI 3.6 MaaS) targets OpenShift 4.20+; detected OCP $ocp_ver -- continuing, but this combination is not validated"
+            fi
+            oc apply -f "$ROOT_DIR/lib/manifests/rhcl/rhcl-operator-36.yaml"
+        elif is_rhoai_35_or_higher; then
             oc apply -f "$ROOT_DIR/lib/manifests/rhcl/rhcl-operator-35.yaml"
         else
             oc apply -f "$ROOT_DIR/lib/manifests/rhcl/rhcl-operator-34.yaml"
@@ -559,7 +569,7 @@ phase2_gateway() {
         print_step "Creating MaaS Gateway..."
         local cert_name
         # Prefer a dedicated "default-gateway-tls" secret if one already exists
-        # (e.g. created by install-rhoai-34.sh/install-rhoai-35.sh's
+        # (e.g. created by legacy/scripts/install-rhoai-34.sh/install-rhoai-35.sh's
         # create_gateway_tls_secret() before delegating here) -- it's shared with
         # the non-MaaS openshift-ai-inference gateway. Otherwise fall back to
         # whatever certificate the IngressController is already using.
@@ -586,6 +596,13 @@ phase2_gateway() {
             elapsed=$((elapsed + 10))
         done
         print_success "Gateway created"
+    fi
+
+    # RHCL fail-open guard (RHCL 1.5 / RHOAI 3.6, harmless and idempotent on 3.5):
+    # if Kuadrant reports MissingDependency now that the Gateway is Programmed,
+    # restart the kuadrant controller so auth policies are enforced.
+    if is_rhoai_35_or_higher && declare -F ensure_kuadrant_not_fail_open >/dev/null 2>&1; then
+        ensure_kuadrant_not_fail_open || print_warning "Kuadrant fail-open guard reported a problem -- verify auth enforcement before exposing models"
     fi
 
     # Bridge *.apps.<cluster> wildcard DNS (OpenShift Router) to the gateway's own
@@ -747,7 +764,7 @@ phase4_dsc() {
 # Phase 5: Verify (version-aware; this is the single source of truth for MaaS
 # post-install verification -- previously duplicated as install-rhoai-35.sh's
 # verify_maas_deployment() [3.5-specific: ModelsAsAServiceReady/MaasTenantConfig/
-# redhat-ai-gateway-infra] and install-rhoai-34.sh's verify_maas_deployment()
+# redhat-ai-gateway-infra] and legacy/scripts/install-rhoai-34.sh's verify_maas_deployment()
 # [3.4-specific: ModelsAsServiceReady/Tenant/redhat-ods-applications]).
 # Disables `set -e` for the whole function: this is a read-only diagnostic
 # pass that probes many resources that may not exist (yet) -- see

@@ -1,0 +1,5 @@
+# OdhDashboardConfig merge patch for RHOAI 3.6 - MaaS observability dashboard (TP)
+# Applied after odh-dashboard-config-36-base.yaml when --enable-observability is set.
+spec:
+  dashboardConfig:
+    observabilityDashboard: true

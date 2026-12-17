@@ -1,0 +1,33 @@
+# OpenShift MCP server for RHOAI 3.6+ (MCPServer v1beta1).
+# Why: the 3.6 MCPServer CRD stores v1beta1; storage items changed from
+# the old v1alpha1 storage item shape to {path, permissions, source: {type, configMap}}.
+# Render: envsubst '${NAMESPACE} ${MCP_IMAGE}'
+apiVersion: mcp.x-k8s.io/v1beta1
+kind: MCPServer
+metadata:
+  name: oc-mcp-server
+  namespace: ${NAMESPACE}
+  labels:
+    opendatahub.io/dashboard: "true"
+spec:
+  source:
+    type: ContainerImage
+    containerImage:
+      ref: ${MCP_IMAGE}
+  config:
+    port: 8080
+    path: /mcp
+    arguments:
+      - "--config"
+      - "/etc/mcp-config/config.toml"
+      - "--port"
+      - "8080"
+      - "--toolsets"
+      - "core,config,openshift,observability/metrics"
+    storage:
+      - path: /etc/mcp-config
+        permissions: ReadOnly
+        source:
+          type: ConfigMap
+          configMap:
+            name: openshift-mcp-server-config

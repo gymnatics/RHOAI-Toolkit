@@ -120,16 +120,16 @@ auto_select_model() {
     gpu_mem="${gpu_mem:-0}"
 
     if [ "$gpu_mem" -eq 0 ]; then
-        print_info "No GPU detected on cluster nodes -> selecting 'simulator'"
+        print_info "No GPU detected on cluster nodes -> selecting 'simulator'" >&2
         echo "simulator"
     elif [ "$gpu_mem" -ge 40960 ]; then
-        print_info "GPU memory ${gpu_mem} MiB >= 40960 -> selecting 'gpt-oss-20b'"
+        print_info "GPU memory ${gpu_mem} MiB >= 40960 -> selecting 'gpt-oss-20b'" >&2
         echo "gpt-oss-20b"
     elif [ "$gpu_mem" -ge 16384 ]; then
-        print_info "GPU memory ${gpu_mem} MiB >= 16384 -> selecting 'gemma'"
+        print_info "GPU memory ${gpu_mem} MiB >= 16384 -> selecting 'gemma'" >&2
         echo "gemma"
     else
-        print_info "GPU memory ${gpu_mem} MiB (< 16384, but GPU present) -> selecting 'granite-tiny-gpu'"
+        print_info "GPU memory ${gpu_mem} MiB (< 16384, but GPU present) -> selecting 'granite-tiny-gpu'" >&2
         echo "granite-tiny-gpu"
     fi
 }

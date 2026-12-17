@@ -3,12 +3,12 @@
 # RHCL (Red Hat Connectivity Link) / Kuadrant / Service Mesh / Istio bootstrap
 ################################################################################
 # Shared fresh-install logic for RHCL's Kubernetes-Gateway-API dependency
-# chain, used by install-rhoai-34.sh, install-rhoai-35.sh, and (via
+# chain, used by legacy/scripts/install-rhoai-34.sh, install-rhoai-35.sh, and (via
 # scripts/setup-maas.sh's phase1_rhcl/phase2_gateway) the standalone MaaS
 # add-on path.
 #
 # This was previously duplicated (byte-for-byte identical, except for
-# restart_kuadrant_operator's wait strategy) between install-rhoai-34.sh and
+# restart_kuadrant_operator's wait strategy) between legacy/scripts/install-rhoai-34.sh and
 # install-rhoai-35.sh. setup-maas.sh's own phase1_rhcl/phase2_gateway used a
 # simpler approve_servicemesh_installplans() and had NO equivalent of
 # install_servicemesh_operator()/setup_istio_for_kuadrant()/
@@ -228,12 +228,31 @@ setup_istio_for_kuadrant() {
     print_success "Istio setup complete for Kuadrant"
 }
 
+# Discover the namespace the RHCL operator (and thus kuadrant-operator-controller-manager)
+# runs in. 3.5+ installs RHCL in openshift-operators; the legacy 3.3/3.4 flow used
+# kuadrant-system. Falls back to openshift-operators.
+rhcl_operator_namespace() {
+    local ns
+    ns=$(oc get subscription -A -o json 2>/dev/null | \
+        jq -r '[.items[] | select(.spec.name == "rhcl-operator") | .metadata.namespace][0] // empty' 2>/dev/null)
+    if [ -z "$ns" ]; then
+        if oc get csv -n kuadrant-system 2>/dev/null | grep -q "rhcl-operator"; then
+            ns="kuadrant-system"
+        else
+            ns="openshift-operators"
+        fi
+    fi
+    echo "$ns"
+}
+
 restart_kuadrant_operator() {
     print_step "Restarting Kuadrant operator to detect Istio..."
 
-    local pod_name=$(oc get pods -n kuadrant-system -o name 2>/dev/null | grep kuadrant-operator-controller)
+    local rhcl_ns
+    rhcl_ns=$(rhcl_operator_namespace)
+    local pod_name=$(oc get pods -n "$rhcl_ns" -o name 2>/dev/null | grep kuadrant-operator-controller)
     if [ -n "$pod_name" ]; then
-        oc delete $pod_name -n kuadrant-system 2>/dev/null || true
+        oc delete $pod_name -n "$rhcl_ns" 2>/dev/null || true
         sleep 20
     fi
 
@@ -246,4 +265,58 @@ restart_kuadrant_operator() {
             -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}' 2>/dev/null)
         [ -n "$kuadrant_reason" ] && print_info "  Reason: $kuadrant_reason"
     fi
+}
+
+# Known RHCL issue: if the kuadrant operator starts before Authorino / Limitador /
+# the Gateway API provider, MaaS and llm-d endpoints can fail OPEN (accept
+# unauthenticated requests). Remedy: once the maas-default-gateway is Programmed and
+# Kuadrant still reports Ready=False/MissingDependency, restart ONLY the kuadrant
+# controller (selector must include app=kuadrant: the Limitador operator also carries
+# control-plane=controller-manager in RHCL 1.5). Idempotent. Never deletes Kuadrant CRs.
+ensure_kuadrant_not_fail_open() {
+    print_step "Checking Kuadrant for fail-open (MissingDependency) state..."
+
+    local rhcl_ns
+    rhcl_ns=$(rhcl_operator_namespace)
+
+    # RHCL 1.5 requires exactly one Kuadrant CR
+    local kcount klist
+    klist=$(oc get kuadrant -A --no-headers 2>/dev/null | awk '{print $1 "/" $2}')
+    kcount=$(printf '%s\n' "$klist" | grep -c . || true)
+    if [ "${kcount:-0}" -gt 1 ]; then
+        print_warning "Found $kcount Kuadrant CRs; RHCL 1.5 requires exactly one (not deleting any):"
+        printf '%s\n' "$klist" | sed 's/^/    /'
+    fi
+
+    local waited=0
+    local gw_timeout=300
+    until oc get gateway maas-default-gateway -n openshift-ingress \
+        -o jsonpath='{.status.conditions[?(@.type=="Programmed")].status}' 2>/dev/null | grep -q True; do
+        if [ $waited -ge $gw_timeout ]; then
+            print_warning "maas-default-gateway not Programmed after ${gw_timeout}s; skipping fail-open check"
+            return 0
+        fi
+        sleep 10
+        waited=$((waited + 10))
+    done
+
+    local attempt reason
+    for attempt in 1 2; do
+        reason=$(oc get kuadrant kuadrant -n kuadrant-system \
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}' 2>/dev/null)
+        if [ "$reason" != "MissingDependency" ]; then
+            print_success "Kuadrant is not in MissingDependency state"
+            return 0
+        fi
+        if [ "$attempt" -eq 2 ]; then
+            print_warning "Kuadrant still reports MissingDependency after controller restart"
+            print_info "  Check: oc get kuadrant kuadrant -n kuadrant-system -o yaml"
+            return 1
+        fi
+        print_warning "Kuadrant reports MissingDependency; restarting kuadrant controller (fail-open guard)"
+        oc delete pod -n "$rhcl_ns" -l app=kuadrant,control-plane=controller-manager 2>/dev/null || true
+        sleep 15
+        oc wait --for=condition=Ready kuadrant/kuadrant -n kuadrant-system --timeout=180s 2>/dev/null || true
+    done
+    return 0
 }

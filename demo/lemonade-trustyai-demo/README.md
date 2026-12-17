@@ -8,6 +8,9 @@ demo as-is (vendored Helm chart, no local image builds — everything is pre-bui
 > (FMS Orchestr8)** wired to three independent detector models. They deploy to different
 > namespaces and can coexist.
 
+> **Not supported on RHOAI 3.6.** FMS Guardrails is removed in 3.6, so `deploy.sh` exits on 3.6 and
+> points to `scripts/deploy-nemo-guardrails.sh` (NeMo Guardrails). Use RHOAI 3.5 for this demo.
+
 ## What gets deployed
 
 | Component | Kind | Compute |

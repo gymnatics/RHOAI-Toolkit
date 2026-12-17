@@ -86,6 +86,15 @@ if [ "$DELETE_MODE" = true ]; then
     exit 0
 fi
 
+# FMS GuardrailsOrchestrator (TrustyAI) is removed in RHOAI 3.6
+source "$ROOT_DIR/lib/utils/rhoai-version.sh" 2>/dev/null || true
+detect_rhoai_version 2>/dev/null || true
+if is_rhoai_36_or_higher 2>/dev/null; then
+    print_error "The FMS GuardrailsOrchestrator was removed in RHOAI 3.6 (detected ${RHOAI_VERSION:-3.6}); this demo needs it."
+    print_info "Use the NeMo Guardrails path instead: scripts/deploy-nemo-guardrails.sh"
+    exit 1
+fi
+
 if ! command -v helm &>/dev/null; then
     print_error "helm CLI not found. Install Helm 3: https://helm.sh/docs/intro/install/"
     exit 1

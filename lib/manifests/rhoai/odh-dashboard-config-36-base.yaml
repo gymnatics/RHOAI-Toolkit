@@ -1,0 +1,35 @@
+# OdhDashboardConfig merge patch for RHOAI 3.6 - BASE flags (always applied first)
+# Apply: oc patch odhdashboardconfig odh-dashboard-config -n redhat-ods-applications \
+#          --type=merge --patch-file <this file>
+#
+# Stacking order used by install-rhoai-36.sh: base -> tp (--enable-tp-features)
+#   -> observability (--enable-observability).
+#
+# DO NOT add these keys on 3.6 (see docs/COMPATIBILITY-TRACKER.md):
+#   - the external-models flag: frozen/deprecated; RHAI-151180 CEL rule rejects the WHOLE patch
+#   - the connection-test flag: removed from the CRD (patch rejected)
+#   - the MaaS auth-policies flag: accepted but unused (and rejected on 3.5.2)
+spec:
+  dashboardConfig:
+    disableModelRegistry: false
+    disableModelCatalog: false
+    disableKServeMetrics: false
+    disableLMEval: false
+    modelAsService: true
+    vLLMDeploymentOnMaaS: true
+    mcpCatalog: true
+    roleManagement: true
+    agentsCatalog: true
+    agentOps: true
+    agentConfigManagement: true
+    gpuaas: true
+    # GA in 3.6 (default true); set explicitly for clarity
+    genAiStudio: true
+    automl: true
+    autorag: true
+    promptManagement: true
+    nimWizard: true
+  genAiStudioConfig:
+    aiAssetCustomEndpoints:
+      clusterDomains: []
+      externalProviders: true

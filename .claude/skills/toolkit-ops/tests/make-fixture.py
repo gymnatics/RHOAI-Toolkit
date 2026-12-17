@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Generate fixture-35.json: an RHOAI 3.5.2 cluster on OCP 4.21 with deliberate faults.
 
+Usage: make-fixture.py [OUT.json] [--version 3.6]
+  --version 3.6 turns the same cluster into RHOAI 3.6.0 (CSV v3.6.0, channel stable-3.6, v3 DSC shape with
+  dashboard.standard / aiHub / data.featureStore, AIHubReady/DataReady, 36-base dashboard flags, RHCL 1.5.1).
+
 Expected findings (asserted by run-tests.sh):
   - dsc/mcplifecycleoperator-ocp FAIL  (Managed on OCP 4.21; docs need 4.22+)
   - dsc/ogx FAIL                        (ogxReady=False)
@@ -193,6 +197,52 @@ R.append({"kind": "FeatureStore", "metadata": meta("banking", "feast-demo", labe
 # Feast server pod: toolkit permissions active, online store materialized (feastperms PASS)
 R.append({"kind": "Pod", "metadata": meta("feast-banking-7d9f-abcde", "feast-demo"), "status": {"phase": "Running", "conditions": [cond("Ready")]}})
 
+
+def to_36(resources):
+    """Rewrite the 3.5.2 fixture into a RHOAI 3.6.0 cluster (v3 DSC shape)."""
+    for r in resources:
+        k, n = r["kind"], r["metadata"]["name"]
+        if k == "Subscription" and n == "rhods-operator":
+            r["spec"]["channel"] = "stable-3.6"
+            r["status"]["installedCSV"] = "rhods-operator.v3.6.0"
+        if k == "ClusterServiceVersion" and n.startswith("rhods-operator"):
+            r["metadata"]["name"] = "rhods-operator.v3.6.0"
+            r["spec"]["version"] = "3.6.0"
+        if k == "Subscription" and n == "rhcl-operator":
+            r["status"]["installedCSV"] = "rhcl-operator.v1.5.1"
+        if k == "ClusterServiceVersion" and n.startswith("rhcl-operator"):
+            r["metadata"]["name"] = "rhcl-operator.v1.5.1"
+            r["spec"]["version"] = "1.5.1"
+        if k == "DataScienceCluster":
+            c = {"dashboard": {"standard": {"managementState": "Managed"}},
+                 "workbenches": {"managementState": "Managed"}, "aipipelines": {"managementState": "Managed"},
+                 "kserve": {"managementState": "Managed"},
+                 "aigateway": {"managementState": "Managed", "modelsAsAService": {"managementState": "Managed"}},
+                 "kueue": {"managementState": "Unmanaged"}, "ray": {"managementState": "Managed"},
+                 "trainer": {"managementState": "Removed"}, "aiHub": {"managementState": "Managed"},
+                 "trustyai": {"managementState": "Managed"},
+                 "data": {"featureStore": {"managementState": "Managed"}, "dataRegistry": {"managementState": "Removed"}},
+                 "ogx": {"managementState": "Managed"}, "mcplifecycleoperator": {"managementState": "Managed"},
+                 "mlflowoperator": {"managementState": "Managed"}}
+            r["spec"]["components"] = c
+            r["status"]["installedComponents"] = {k2: True for k2 in c}
+            r["status"]["conditions"] = [cond("ReconcileComplete"), cond("Ready"), cond("DashboardReady"),
+                                         cond("OgxReady", "False", "OGXServer CRD not established"),
+                                         cond("AIGatewayReady"), cond("ModelsAsAServiceReady"),
+                                         cond("AIHubReady"), cond("DataReady")]
+        if k == "OdhDashboardConfig":
+            r["spec"]["dashboardConfig"] = {
+                "disableModelRegistry": False, "disableModelCatalog": False, "disableKServeMetrics": False,
+                "disableLMEval": False, "modelAsService": True, "vLLMDeploymentOnMaaS": True, "mcpCatalog": True,
+                "roleManagement": True, "agentsCatalog": True, "agentOps": True, "agentConfigManagement": True,
+                "gpuaas": True, "genAiStudio": True, "automl": True, "autorag": True, "promptManagement": True,
+                "nimWizard": True}
+    return resources
+
+
+if "--version" in sys.argv and sys.argv[sys.argv.index("--version") + 1] == "3.6":
+    R = to_36(R)
+
 fixture = {
     "whoami": "admin", "can_i": "yes", "resources": R,
     "exec": {"maas-ratelimit-demo/rate-limit-testing-0": {
@@ -202,5 +252,6 @@ fixture = {
         "git": "4de6f4a 2026-10-20", "exec_rc": 0},
         "feast-demo/feast-banking-7d9f-abcde": {"feast_perms": "perms=toolkit rows=120"}},
 }
-json.dump(fixture, open(sys.argv[1] if len(sys.argv) > 1 else "fixture-35.json", "w"), indent=1)
+_out = [a for i, a in enumerate(sys.argv[1:], 1) if a != "--version" and sys.argv[i - 1] != "--version"]
+json.dump(fixture, open(_out[0] if _out else "fixture-35.json", "w"), indent=1)
 print(f"{len(R)} resources")

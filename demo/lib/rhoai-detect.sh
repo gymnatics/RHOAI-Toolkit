@@ -67,7 +67,19 @@ detect_rhoai_version() {
         if oc get crd llminferenceservices.serving.kserve.io &>/dev/null; then
             local dsc_spec=$(oc get datasciencecluster default-dsc -o json 2>/dev/null)
 
-            if echo "$dsc_spec" | grep -q '"aigateway"' 2>/dev/null || \
+            local dsc_v3_served
+            dsc_v3_served=$(oc get crd datascienceclusters.datasciencecluster.opendatahub.io -o jsonpath='{.spec.versions[?(@.name=="v3")].served}' 2>/dev/null)
+            local channel36
+            channel36=$(oc get subscription rhods-operator -n redhat-ods-operator -o jsonpath='{.spec.channel}' 2>/dev/null)
+
+            if [ "$dsc_v3_served" = "true" ] || \
+               echo "$dsc_spec" | grep -q '"aiHub"' 2>/dev/null || \
+               echo "$channel36" | grep -q "3\.6" 2>/dev/null; then
+                # DSC v3 API / aiHub component / 3.6 channel -> RHOAI 3.6+
+                RHOAI_VERSION="3.6.x"
+                RHOAI_MAJOR_VERSION="3"
+                RHOAI_MINOR_VERSION="6"
+            elif echo "$dsc_spec" | grep -q '"aigateway"' 2>/dev/null || \
                oc get crd maastenantconfigs.maas.opendatahub.io &>/dev/null 2>&1; then
                 # aigateway.modelsAsAService / MaasTenantConfig CRD only exist on 3.5+
                 RHOAI_VERSION="3.5.x"
@@ -130,6 +142,24 @@ is_rhoai_35_or_higher() {
     [ "$RHOAI_MAJOR_VERSION" -eq 3 ] 2>/dev/null && [ "$RHOAI_MINOR_VERSION" -ge 5 ] 2>/dev/null && return 0
     return 1
 }
+
+# Generic numeric comparison: rhoai_version_ge X.Y (non-numeric "3.x"/"unknown" -> 1)
+rhoai_version_ge() {
+    local want_major="${1%%.*}"
+    local want_minor="${1#*.}"
+    want_minor="${want_minor%%.*}"
+    detect_rhoai_version
+    case "$RHOAI_VERSION" in
+        *[!0-9.x]*|"") return 1 ;;
+        *.x) case "${RHOAI_VERSION%.x}" in *.*) : ;; *) return 1 ;; esac ;;
+    esac
+    [ "$RHOAI_MAJOR_VERSION" -gt "$want_major" ] 2>/dev/null && return 0
+    [ "$RHOAI_MAJOR_VERSION" -eq "$want_major" ] 2>/dev/null && [ "$RHOAI_MINOR_VERSION" -ge "$want_minor" ] 2>/dev/null && return 0
+    return 1
+}
+
+# Check if RHOAI version is 3.6 or higher (DSC v3 API, aiHub, data.featureStore)
+is_rhoai_36_or_higher() { rhoai_version_ge 3.6; }
 
 ################################################################################
 # Check if RHOAI version is 3.x
@@ -556,7 +586,12 @@ print_rhoai_info() {
     fi
 
     # Check Feast operator status
-    local feast_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.feastoperator.managementState}' 2>/dev/null || echo "Unknown")
+    # DSC v3 (RHOAI 3.6+): data.featureStore replaces feastoperator
+    local feast_jp='{.spec.components.feastoperator.managementState}'
+    if is_rhoai_36_or_higher; then
+        feast_jp='{.spec.components.data.featureStore.managementState}'
+    fi
+    local feast_state=$(oc get datasciencecluster default-dsc -o jsonpath="$feast_jp" 2>/dev/null || echo "Unknown")
     echo -e "  Feast Operator:   $([ "$feast_state" = "Managed" ] && echo "${GREEN}$feast_state${NC}" || echo "${YELLOW}$feast_state${NC}")"
 
     echo ""

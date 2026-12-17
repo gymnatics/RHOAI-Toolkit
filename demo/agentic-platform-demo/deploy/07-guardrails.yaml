@@ -5,6 +5,8 @@
 #
 # Apply with: sed "s|__CLUSTER_DOMAIN__|${CLUSTER_DOMAIN}|g" 07-guardrails.yaml | oc apply -f -
 #
+# RHOAI 3.6: the FMS GuardrailsOrchestrator CR is REMOVED in 3.6 -- the orchestrator parts of
+#       this file only work on RHOAI <= 3.5. On 3.6 use scripts/deploy-nemo-guardrails.sh.
 # NOTE: The Guardrails Orchestrator uses TrustyAI operator's GuardrailsOrchestrator CR.
 #       TLS secrets are created by deploy-all.sh (self-signed cert).
 ###############################################################################

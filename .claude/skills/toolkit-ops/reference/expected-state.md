@@ -13,7 +13,7 @@ RN = RHOAI 3.5 release notes, DOCS = docs.redhat.com/en/documentation/red_hat_op
 
 | Rule | Value | Source |
 |---|---|---|
-| OpenShift version | 4.19.9 to 4.22 | SC (rhoai-knowledge `rhoai-3.5-feature-status.md`). **Conflict:** the 3.5 install guide §3.1.1 text says "4.19 to 4.20" (DOCS `installing_and_uninstalling_openshift_ai_self-managed/installing-and-deploying-openshift-ai_install`, lastModified 2026-11-06). SC governs support status. |
+| OpenShift version | 4.19.9 to 4.22 (3.5; 3.6 uses the same window, unconfirmed against the 3.6 SC page, R6) | SC (rhoai-knowledge `rhoai-3.5-feature-status.md`). **Conflict:** the 3.5 install guide §3.1.1 text says "4.19 to 4.20" (DOCS `installing_and_uninstalling_openshift_ai_self-managed/installing-and-deploying-openshift-ai_install`, lastModified 2026-11-06). SC governs support status. |
 | llm-d (and so MaaS) | OCP 4.20+ | Same install guide §3.1.1 |
 | MCP Lifecycle Operator | OCP 4.22+ | DOCS `working_with_the_mcp_catalog/enabling-mcp-lifecycle-management` §2.3 prerequisites (lastModified 2026-08-26) |
 | Workers | ≥ 2 with ≥ 8 CPU / 32 GiB (SNO: 32 CPU / 128 GiB) | Install guide §3.1.1 "Cluster configuration". The check accepts ≥ 30 GiB capacity because 32 GiB nodes report slightly less. |
@@ -24,7 +24,7 @@ RN = RHOAI 3.5 release notes, DOCS = docs.redhat.com/en/documentation/red_hat_op
 | Service Mesh 2 | cannot coexist with OCP Gateway API | rhoai-knowledge `adjacent/rhoai-feature-dependency-matrix.md` |
 | User Workload Monitoring | needed by MaaS, llm-d metrics | dependency matrix (MaaS row); toolkit `lib/functions/maas-verify.sh verify_maas_35` |
 | DRA GPU nodes (`gpu-dra`) | Nodes labelled `rhoai-toolkit.io/gpu-stack=dra` must each have a `gpu.nvidia.com` ResourceSlice; excluded from `gpu-allocatable`; FAIL if ClusterPolicy and GPUCluster coexist | `demo/dra-gpu-demo`, `docs/guides/DRA-GPU-GUIDE.md` (GPU Operator 26.7 source) |
-| GPU DCGM metrics (`gpu-dcgm-metrics`) | PASS when the exporter is pinned to the pre-4.9 build or still emits old metric names. WARN when exporter >= 4.9.0 and RHOAI <= 3.5 (RHOAI 3.5 only knows the old names); INFO on RHOAI >= 3.6 (confirm the fix); WARN when pinned but the GPU Operator is not 26.7.x | `docs/COMPATIBILITY-TRACKER.md` TRK-036; RHAI-139289; KCS 7150817 |
+| GPU DCGM metrics (`gpu-dcgm-metrics`) | PASS when the exporter is pinned to the pre-4.9 build or still emits old metric names. WARN when exporter >= 4.9.0 on RHOAI 3.5 and 3.6 (RHAI-139289 is NOT fixed in 3.6.0; `DCGM_FIXED_IN` in `check-infra.sh` is unset); INFO only once `DCGM_FIXED_IN` names a fixed release; WARN when pinned but the GPU Operator is not 26.7.x | `docs/COMPATIBILITY-TRACKER.md` TRK-036; RHAI-139289; KCS 7150817 |
 | GPU taint `nvidia.com/gpu` | HardwareProfiles must tolerate it | Toolkit: `lib/manifests/rhoai/hardware-profile-gpu.yaml`, TOOLKIT-CONTEXT Critical Gotchas |
 
 ## Platform (`check-platform.sh`)
@@ -35,7 +35,7 @@ RN = RHOAI 3.5 release notes, DOCS = docs.redhat.com/en/documentation/red_hat_op
 | DSC health | `status.phase=Ready`, `ReconcileComplete=True`; no pods outside Running/Succeeded in `redhat-ods-applications` | Same upgrade chapter, Verification |
 | Upgrade gates | `ProvisioningProgress` reason `AdminAckRequired` → `odh-upgrade-acks` ConfigMap; ack only after remediation, never in bulk | DOCS `upgrading_openshift_ai_self-managed/acknowledging-upgrade-gates_upgrade` ch.7 |
 | Component installed | `.status.installedComponents.<component>` true | MCP catalog §2.3 and MLflow ch.4.2 verification steps |
-| Expected component states | `lib/manifests/rhoai/datasciencecluster-v3-35.yaml` (3.4: `-v3-34.yaml`) | Toolkit source of truth (`.cursor/rules/manifests-source-of-truth.mdc`) |
+| Expected component states | `lib/manifests/rhoai/datasciencecluster-v3-36.yaml` (3.6), `-v3-35.yaml` (3.5), `-v3-34.yaml` (3.4). The expected state is the first `managementState` at any depth per component (v3 nests it) | Toolkit source of truth (`.cursor/rules/manifests-source-of-truth.mdc`) |
 | `mcplifecycleoperator` | defaults to `Removed`; TP; needs OCP 4.22+. **The toolkit sets `Managed` on every cluster.** | MCP catalog §2.1.1, §2.3 |
 | `kueue` | `Unmanaged` (needs the Red Hat build of Kueue operator) or `Removed`. `Managed` (embedded) is deprecated; with the Kueue operator also installed, OpenShift AI stops reconciliation. **Not "rejected"** (TOOLKIT-CONTEXT wording is stronger than the docs). | DOCS `managing_openshift_ai/managing-workloads-with-kueue` ch.8 (lastModified 2026-11-06) |
 | Kueue + HardwareProfiles | in namespaces labelled `kueue.openshift.io/managed=true`, profiles must use a local queue, not node selectors/tolerations | Same ch.8 "Restrictions" |
@@ -45,8 +45,23 @@ RN = RHOAI 3.5 release notes, DOCS = docs.redhat.com/en/documentation/red_hat_op
 | `maasAuthPolicies` flag | removed in 3.5 (webhook rejects) | RN ch.5; TOOLKIT-CONTEXT |
 | Dashboard flags expected | `lib/manifests/rhoai/odh-dashboard-config-patch.yaml` | Toolkit |
 | RHCL | 1.4.0 deprecated; 1.4.x hits RHOAIENG-76586 | TOOLKIT-CONTEXT; dependency matrix ("RHCL 1.4.x, Kuadrant ≥ 1.4.2") |
-| Lifecycle | 3.4 full support ends 2026-11-16; 3.3 EOL 2026-10-05 | rhoai-knowledge `sources/portal/lifecycle_dates.md` (Product Life Cycles API) |
+| Lifecycle | 3.6 PASS (current); 3.5 PASS (EUS: full support to 2027-03-29, EUS to 2028-02-28); 3.4 FAIL (EOL 2026-11-16, installer in `legacy/scripts/install-rhoai-34.sh`); 3.3 FAIL (EOL 2026-10-05, removed from the toolkit) | rhoai-knowledge `sources/portal/lifecycle_dates.md` (Product Life Cycles API) |
 | GPU HardwareProfile | toleration `nvidia.com/gpu`, `operator: Exists`, empty `value` | TOOLKIT-CONTEXT Critical Gotchas; TROUBLESHOOTING "toleration value must be empty" |
+
+## RHOAI 3.6 additions (`check-platform.sh`, `check-maas.sh`, `check-infra.sh`)
+
+| Rule | Value | Source |
+|---|---|---|
+| DSC API / shape | `datasciencecluster.opendatahub.io/v3`; live state read as `.managementState // .standard.managementState // .featureStore.managementState`: `dashboard.standard`, `aiHub` (was `modelregistry`), `data.featureStore` (was `feastoperator`), `aigateway.modelsAsAService`; `trainingoperator`, `llamastackoperator`, `kserve.wva` removed | `datasciencecluster-v3-36.yaml` header; install-rhoai-36.sh |
+| Conditions | `AIHubReady`, `DataReady`, `MaaSPortalAvailable` (+ `AIGatewayReady`, `ModelsAsAServiceReady`); DashboardReady name unconfirmed (R4) | `dsc_condition_name` in `lib/utils/rhoai-version.sh` |
+| Channel | `stable-3.6` (or `stable-3.x`); `fast-3.x` frozen | install-rhoai-36.sh |
+| RHCL | >= 1.5.1 on 3.6 (WARN below); exactly one Kuadrant CR; 2Gi limit via `rhcl-operator-36.yaml` | `lib/manifests/rhcl/rhcl-operator-36.yaml` |
+| Kuadrant `Ready` reason `MissingDependency` | FAIL: RHCL fail-open, endpoints may skip auth. Hint (never executed by checks): restart only the kuadrant controller, `-l app=kuadrant,control-plane=controller-manager` | `ensure_kuadrant_not_fail_open` in `lib/functions/rhcl-install.sh` |
+| `payload-processing` (IPP) | absent on fresh 3.6 installs: INFO, not a failure | diagnose-maas.sh, check-maas.sh |
+| Dashboard flags | base (`odh-dashboard-config-36-base.yaml`), plus `-36-tp.yaml` when any TP flag is live. FAIL on `externalModels=true` (frozen, RHAI-151180) or any `connectionTest` (removed). `externalVectorStores` is Developer Preview on 3.6 | `odh-dashboard-config-36-*.yaml` |
+| `maasAuthPolicies` | removed from 3.5 on (FAIL if set on >= 3.5) | RN 3.5 |
+| DSC CRD `storedVersions` | INFO when `v1` is still stored (run `rhai-cli migrate run --migration dsc.storage-version.migrate`) | `scripts/preflight-rhoai-36-upgrade.sh` |
+| Demo `lemonade-trustyai-demo` | FMS GuardrailsOrchestrator removed in 3.6: orchestrator row gated `rhoai<3.6` | `demo-specs.conf` |
 
 ## MaaS (`check-maas.sh`)
 

@@ -115,8 +115,8 @@ spec:
     name: rh-dev
   network:
     port: 8321
-    externalAccess:
-      enabled: true
+    # No externalAccess: the demo reaches OGX through autorag-ogx-service (cluster-internal).
+    # RHOAI 3.6's OGX operator also requires hostname + tls.secretName when externalAccess is enabled.
   overrideConfig:
     key: config.yaml
     name: llama-stack-config

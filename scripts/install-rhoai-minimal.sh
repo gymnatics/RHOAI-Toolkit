@@ -914,6 +914,15 @@ create_dsc() {
         return 0
     fi
     
+    # RHOAI 3.6 serves DSC v3 with a different component layout; no minimal v3 template exists
+    local min_channel="${RHOAI_CHANNEL:-}"
+    [ -z "$min_channel" ] && min_channel=$(oc get subscription rhods-operator -n redhat-ods-operator -o jsonpath='{.spec.channel}' 2>/dev/null)
+    if { type is_rhoai_36_or_higher &>/dev/null && is_rhoai_36_or_higher 2>/dev/null; } || \
+       case "$min_channel" in *3.6*|stable-3.x) true ;; *) false ;; esac; then
+        print_error "The minimal installer does not support RHOAI 3.6; use scripts/install-rhoai-36.sh"
+        return 1
+    fi
+
     print_step "Creating DataScienceCluster..."
     print_info "This configuration includes vLLM serving but NOT llm-d"
 
