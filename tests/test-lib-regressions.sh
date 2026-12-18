@@ -114,6 +114,7 @@ case "$1 $2" in
         case "$jp" in *resourceVersion*) cat "$S/hwp" ;; esac
         exit 0 ;;
     "get llminferenceservice") echo True; exit 0 ;;
+    "get csv") cat "$S/csv" 2>/dev/null; exit 0 ;;
     "get ingresses.config.openshift.io") echo apps.test; exit 0 ;;
     "get role") cat "$S/roles" 2>/dev/null; exit 0 ;;
     "whoami -t") cat "$S/whoami-token" 2>/dev/null || exit 1; exit 0 ;;
@@ -914,7 +915,21 @@ expect "dsc_set_component_state modelregistry Managed (3.6): patch has aiHub, no
 reset_state
 run /bin/bash -c "$V36_LIB; RHOAI_VERSION=3.5.2; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=5; dsc_set_component_state modelregistry Managed"
 expect "dsc_set_component_state modelregistry Managed (3.5): patch has modelregistry" "$([ "$RC" -eq 0 ] && [ "$(jq -r '.spec.components.modelregistry.managementState' "$WORK/state/dsc-patch" 2>/dev/null)" = Managed ]; echo $?)" "rc=$RC $OUT"
+expect "dsc_component_path trustyai: 3.5 and 3.6 -> [\"trustyai\"]" "$([ "$(dpath 3.5.2 5 trustyai)" = '["trustyai"] rc=0 ' ] && [ "$(dpath 3.6.0 6 trustyai)" = '["trustyai"] rc=0 ' ]; echo $?)" "$(dpath 3.6.0 6 trustyai)"
+reset_state
+run /bin/bash -c "$V36_LIB; RHOAI_VERSION=3.6.0; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=6; dsc_set_lmeval_policy allow deny"
+expect "dsc_set_lmeval_policy allow deny: patch has permitOnline=allow, no managementState" "$([ "$RC" -eq 0 ] && [ "$(jq -r '.spec.components.trustyai.eval.lmeval.permitOnline' "$WORK/state/dsc-patch" 2>/dev/null)" = allow ] && [ "$(jq -r '.spec.components.trustyai.eval.lmeval.permitCodeExecution' "$WORK/state/dsc-patch" 2>/dev/null)" = deny ] && ! grep -q managementState "$WORK/state/dsc-patch"; echo $?)" "rc=$RC $OUT $(cat "$WORK/state/dsc-patch" 2>/dev/null)"
+reset_state
+run /bin/bash -c "$V36_LIB; RHOAI_VERSION=3.6.0; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=6; dsc_set_lmeval_policy maybe"
+expect "dsc_set_lmeval_policy invalid enum -> rc!=0, no patch" "$([ "$RC" -ne 0 ] && [ ! -s "$WORK/state/dsc-patch" ]; echo $?)" "rc=$RC $OUT"
 expect "dsc_condition_name: 3.6 AIHubReady/DataReady, 3.5 ModelRegistryReady" "$([ "$(/bin/bash -c "$V36_LIB; RHOAI_VERSION=3.6.0; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=6; dsc_condition_name modelregistry; dsc_condition_name feast" | tr '\n' ' ')" = 'AIHubReady DataReady ' ] && [ "$(/bin/bash -c "$V36_LIB; RHOAI_VERSION=3.5.2; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=5; dsc_condition_name modelregistry")" = ModelRegistryReady ]; echo $?)"
+
+# install_lightspeed_operator: CSV already Succeeded -> no apply, rc 0
+reset_state
+echo "lightspeed-operator.v1.0.11   OpenShift Lightspeed Operator   1.0.11   Succeeded" > "$WORK/state/csv"
+run /bin/bash -c "source '$ROOT_DIR/lib/utils/colors.sh'; source '$ROOT_DIR/lib/utils/common.sh'; source '$ROOT_DIR/lib/functions/operators.sh'; install_lightspeed_operator"
+expect "install_lightspeed_operator: CSV Succeeded -> rc 0, no apply" "$([ "$RC" -eq 0 ] && [ "$(log_count '^apply')" = 0 ] && [ ! -f "$WORK/state/applied" ]; echo $?)" "rc=$RC $OUT"
+rm -f "$WORK/state/csv"
 
 ################################################################################
 echo "== RHOAI 3.6 manifests =="

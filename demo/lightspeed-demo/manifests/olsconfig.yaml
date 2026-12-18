@@ -9,8 +9,7 @@ metadata:
     app.kubernetes.io/name: olsconfig
     app.kubernetes.io/part-of: lightspeed-operator
 spec:
-  featureGates:
-    - MCPServer
+  # OLS operator v2 (stable channel) dropped spec.featureGates; mcpServers needs no gate.
   llm:
     providers:
       - name: ${OLS_PROVIDER_NAME}
@@ -23,17 +22,11 @@ spec:
             contextWindowSize: ${OLS_CONTEXT_WINDOW_SIZE}
             parameters:
               maxTokensForResponse: 2048
-              # Counterintuitively, LOWER values here were needed to stop
-              # "[LLM Backend] The request exceeds the model's token limit" /
-              # "Prompt is too long" errors -- 0.25 and 0.5 both failed with
-              # an identical reported budget (2048 tokens) despite differing,
-              # which means toolBudgetRatio does not directly gate the
-              # "tool definitions...exceed prompt budget" check the way its
-              # name suggests (it appears to govern a separate tool-execution
-              # budget instead -- see "tool_remaining"/"tools_exec_budget" in
-              # the lightspeed-service-api pod logs). 0.1 was found to work
-              # empirically; not fully understood, re-verify if bumping this.
-              toolBudgetRatio: 0.1
+              # toolBudgetRatio is NOT set here: deploy.sh adds toolBudgetRatio: 0.1 only
+              # for small-context models (< 32k, e.g. Qwen3-8B at 8192), where it was
+              # needed to avoid "Prompt is too long". On large-context models
+              # (gpt-oss-20b, 131k) 0.1 truncated tool output so hard that the model
+              # kept re-searching until maxIterations and returned an empty answer.
   mcpServers:
     - name: ${MCP_SERVER_NAME}
       url: "http://${MCP_SERVER_NAME}.${MCP_SERVER_NAMESPACE}.svc.cluster.local:8080/mcp"
@@ -65,12 +58,12 @@ spec:
       database:
         replicas: 1
       mcpServer: {}
-    # Disabled: the built-in read-only "openshift" MCP toolset substantially
-    # overlaps our custom ocp-mcp-server (which also has write access), and
-    # loading both pushed combined tool-definition schemas to ~7500 tokens --
-    # more than the model's entire 8192-token context window can budget for
-    # (see demo/lightspeed-demo/deploy.sh's contextWindowSize detection).
-    introspectionEnabled: false
+    # Built-in read-only "openshift" MCP toolset (pods, events, logs). deploy.sh sets
+    # this to false only when the custom write-capable oc-mcp-server is configured,
+    # because the two toolsets overlap and their combined tool schemas (~7500
+    # tokens) do not fit small (8k) context windows. Without either, OLS has no
+    # cluster tools at all and can only search docs.
+    introspectionEnabled: ${OLS_INTROSPECTION}
     logLevel: DEBUG
     maxIterations: 5
     userDataCollection: {}

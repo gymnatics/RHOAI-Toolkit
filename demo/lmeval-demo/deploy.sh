@@ -25,18 +25,29 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$ROOT_DIR/lib/utils/colors.sh"
 source "$ROOT_DIR/lib/utils/common.sh"
 source "$ROOT_DIR/lib/functions/external-repos.sh"
+source "$ROOT_DIR/lib/utils/rhoai-version.sh"
+source "$SCRIPT_DIR/tokenizer.sh"
 
 NAMESPACE="lmeval-demo"
 # Positional namespace still works (./deploy.sh my-ns); a leading flag (e.g. --delete) is not a namespace
 [[ -n "${1:-}" && "${1:-}" != -* ]] && NAMESPACE="$1"
 DELETE_MODE=false
+LMEVAL_ONLINE=false
+LMEVAL_CODE_EXEC=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         -n|--namespace) NAMESPACE="$2"; shift 2 ;;
         --delete) DELETE_MODE=true; shift ;;
+        --lmeval-online) LMEVAL_ONLINE=true; shift ;;
+        --lmeval-code-exec) LMEVAL_ONLINE=true; LMEVAL_CODE_EXEC=true; shift ;;
         -h|--help)
-            echo "Usage: $0 [-n namespace] [--delete]"
+            echo "Usage: $0 [-n namespace] [--delete] [--lmeval-online] [--lmeval-code-exec]"
+            echo ""
+            echo "  --lmeval-online     Set DSC trustyai.eval.lmeval.permitOnline=allow so LMEvalJobs can"
+            echo "                      download datasets/tokenizers from Hugging Face (CLUSTER-WIDE setting)"
+            echo "  --lmeval-code-exec  Also set permitCodeExecution=allow (dataset code runs in job pods;"
+            echo "                      supply-chain risk; implies --lmeval-online)"
             exit 0
             ;;
         *) shift ;;
@@ -53,6 +64,8 @@ if [ "$DELETE_MODE" = true ]; then
     envsubst < "$SCRIPT_DIR/manifests/lmeval-rbac.yaml" | oc delete -f - --ignore-not-found 2>/dev/null
     oc delete lmevaljob --all -n "$NAMESPACE" --ignore-not-found 2>/dev/null
     print_success "LMEval infrastructure removed"
+    print_info "The DSC LMEval policy was not changed. To revert online access (cluster-wide), run:"
+    echo "    oc patch datasciencecluster default-dsc --type=merge -p '{\"spec\":{\"components\":{\"trustyai\":{\"eval\":{\"lmeval\":{\"permitOnline\":\"deny\",\"permitCodeExecution\":\"deny\"}}}}}}'"
     exit 0
 fi
 
@@ -64,6 +77,19 @@ fi
 # Check TrustyAI is available (required for both LMEvalJob CRs and EvalHub CR)
 if ! oc get crd lmevaljobs.trustyai.opendatahub.io &>/dev/null; then
     print_warning "LMEvalJob CRD not found. Ensure TrustyAI is enabled in your DataScienceCluster."
+fi
+
+if [ "$LMEVAL_ONLINE" = true ]; then
+    LMEVAL_CODE=deny
+    [ "$LMEVAL_CODE_EXEC" = true ] && LMEVAL_CODE=allow
+    print_warning "Setting DSC LMEval policy: permitOnline=allow, permitCodeExecution=${LMEVAL_CODE}"
+    print_warning "This is CLUSTER-WIDE: every LMEvalJob in every namespace may download from Hugging Face."
+    [ "$LMEVAL_CODE" = allow ] && print_warning "Code execution lets dataset code run in job pods (supply-chain risk)."
+    if dsc_set_lmeval_policy allow "$LMEVAL_CODE"; then
+        print_info "Revert with: oc patch datasciencecluster default-dsc --type=merge -p '{\"spec\":{\"components\":{\"trustyai\":{\"eval\":{\"lmeval\":{\"permitOnline\":\"deny\",\"permitCodeExecution\":\"deny\"}}}}}}'"
+    else
+        print_warning "Failed to patch the DSC LMEval policy; run-benchmark.sh will refuse to submit jobs until online access is allowed"
+    fi
 fi
 
 EVALHUB_CRD_AVAILABLE=false
@@ -372,16 +398,7 @@ fi
 # "Gated HuggingFace tokenizer error" (HF answers 401 for unknown repos).
 EVAL_TOKENIZER_HF_ID=""
 if [ -n "${DIRECT_MODEL_NAME:-}" ]; then
-    EVAL_TOKENIZER_HF_ID=$(oc get inferenceservice "${DIRECT_MODEL_NAME}" -n "${DIRECT_MODEL_NS}" \
-        -o jsonpath='{.metadata.annotations.rhoai-toolkit/tokenizer-hf-id}' 2>/dev/null || true)
-    if [ -z "$EVAL_TOKENIZER_HF_ID" ]; then
-        EVAL_TOKENIZER_HF_ID=$(oc get llminferenceservice "${DIRECT_MODEL_NAME}" -n "${DIRECT_MODEL_NS}" \
-            -o jsonpath='{.spec.model.name}' 2>/dev/null || true)
-    fi
-    # Clusters where qwen3-8b-eval predates the annotation
-    if [ -z "$EVAL_TOKENIZER_HF_ID" ] && [ "${DIRECT_MODEL_NAME}" = "qwen3-8b-eval" ]; then
-        EVAL_TOKENIZER_HF_ID="Qwen/Qwen3-8B"
-    fi
+    EVAL_TOKENIZER_HF_ID=$(resolve_eval_tokenizer "${DIRECT_MODEL_NAME}" "${DIRECT_MODEL_NS}")
 fi
 EVAL_TOKENIZER_HF_ID="${EVAL_TOKENIZER_HF_ID:-${HF_MODEL_ID:-Qwen/Qwen3-8B}}"
 print_info "Tokenizer for ${DIRECT_MODEL_NAME:-eval model}: ${EVAL_TOKENIZER_HF_ID}"

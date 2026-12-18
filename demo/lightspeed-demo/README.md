@@ -38,8 +38,16 @@ Demonstrates how OpenShift Lightspeed uses MCP (Model Context Protocol) servers 
 ## Prerequisites
 
 - OpenShift 4.x cluster with cluster-admin access
-- Lightspeed Operator installed (v1.1+)
-- At least one vLLM/InferenceService model deployed (for the LLM backend)
+- Lightspeed Operator: **installed automatically** by `./deploy.sh` when missing (including when run from
+  `scripts/deploy-demo-environment.sh`; there is no opt-in flag). The install adds the Lightspeed console plugin to
+  the web console for **all users** of the cluster. `cleanup` leaves the operator installed and prints the uninstall
+  commands. The demo was validated on operator 1.x; the script warns if the installed major version is 2 or higher
+  (for example v2.0.3), where OLSConfig fields may differ.
+- An LLM backend with **at least 8192 tokens of context** and **vLLM tool calling enabled**
+  (`--enable-auto-tool-choice` plus a tool-call parser). The script stops if the model context is below 8192.
+  Default: the MaaS `gpt-oss-20b` LLMInferenceService (premium subscription `gpt-oss-20b-premium`), whose toolkit
+  manifest enables `--enable-auto-tool-choice --tool-call-parser=openai`. Models already running without those flags
+  need a redeploy (this restarts the model pod).
 - (Optional) MCP server deployed via MCP Catalog for write operations
 
 ## Quick Start
@@ -54,9 +62,19 @@ Demonstrates how OpenShift Lightspeed uses MCP (Model Context Protocol) servers 
 # Apply the fix manually
 ./deploy.sh fix
 
-# Cleanup
+# Cleanup (the Lightspeed operator is left installed; uninstall commands are printed)
 ./deploy.sh cleanup
+
+# Choose the model explicitly / use another MaaS subscription
+./deploy.sh deploy --model gpt-oss-20b --model-ns llm --maas-subscription gpt-oss-20b-premium
 ```
+
+Model selection: `--model` / `--model-ns` win; otherwise an LLMInferenceService behind the MaaS gateway is preferred
+(`gpt-oss-20b` first), then the first non-embedding InferenceService (names matching `bge|e5-|embed|nomic-embed`
+are skipped). For a MaaS model the script mints an API key for `--maas-subscription` (default `gpt-oss-20b-premium`,
+long expiry, override with `OLS_MAAS_KEY_EXPIRES`) and stores it as key `apitoken` in secret `ols-model-credentials`
+in `openshift-lightspeed`. The context length is read from `--max-model-len` in the container args, falling back to
+the model's `/v1/models` response.
 
 ## Demo Flow
 
@@ -66,7 +84,7 @@ Demonstrates how OpenShift Lightspeed uses MCP (Model Context Protocol) servers 
 ```
 
 This will:
-- Auto-detect your model (InferenceService)
+- Install the Lightspeed operator if missing, and auto-detect your model (MaaS LLMInferenceService preferred)
 - Configure OLSConfig with the model + MCP server
 - Enable the `MCPServer` feature gate for custom MCP support
 - Deploy a broken `customer-portal` app with an image typo

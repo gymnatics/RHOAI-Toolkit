@@ -497,6 +497,18 @@ RHCL 1.5 requires exactly one Kuadrant CR; the function warns if there are more.
 
 **Fix:** No workaround is published for 3.6.0; track RHAI-51283. The toolkit ships no GRPO demo, so no toolkit path is affected.
 
+### LLMInferenceService rollout stuck Pending: "Insufficient nvidia.com/gpu" when every GPU is in use
+
+**Symptom:** After changing an LLMInferenceService, the new pod stays Pending with `Insufficient nvidia.com/gpu` while the old pod keeps running.
+
+**Cause:** KServe's model Deployment uses `RollingUpdate` with `maxSurge` 25% / `maxUnavailable` 25%. With 1 replica that rounds to surge 1 / unavailable 0, so the new pod needs a spare GPU and the old one is never removed.
+
+**Fix (causes brief downtime):**
+```bash
+oc patch deploy <name>-kserve -n <ns> --type=merge -p '{"spec":{"strategy":{"rollingUpdate":{"maxSurge":0,"maxUnavailable":1}}}}'
+```
+KServe resets the strategy on its next reconcile, which is harmless once the rollout is done.
+
 ---
 
 ## MaaS / RHOAI 3.5
@@ -1601,6 +1613,34 @@ oc apply -f evalhub-backup.yaml     # strip status/uid/resourceVersion first
 **Cause:** In eval-hub-sdk 0.4, `client.health()` returns a plain dict (`{"status": "healthy", "timestamp": ...}`), not an object. Separately, the EvalHub `lm_evaluation_harness` provider on RHOAI 3.5.1 lists 188 benchmarks but no plain `mmlu`.
 
 **Fix:** Read the health dict directly (`health["status"]`) instead of `.status`. List benchmarks first and use an id that exists (`evalhub-sdk-demo.ipynb` now checks `arc_easy` exists, uses it, and passes `tokenizer` (`TOKENIZER_HF_ID`) since the served name, e.g. `qwen3-8b-eval`, is not a Hugging Face id).
+
+### EvalHub/LMEval "Gated HuggingFace tokenizer error; authentication required" (TRK-113)
+
+**Cause:** This can mean the tokenizer ID does not exist, for example a served model name such as `qwen3-8b-eval`. Hugging Face answers 401 for unknown repos.
+
+**Fix:** Check the tokenizer ID (`TOKENIZER_HF_ID`, or the `rhoai-toolkit/tokenizer-hf-id` annotation on the eval InferenceService) before adding an HF token. See TRK-113.
+
+---
+
+## OpenShift Lightspeed (lightspeed-demo)
+
+### "[LLM Backend] An error occurred during LLM invocation" with vLLM 500 `'content'`, or empty answers after tool calls (gpt-oss-20b)
+
+**Cause:** vLLM 0.13 bugs (TRK-120): the Responses API fails on a replayed `reasoning` item without `content`, and Chat Completions ignores `tool_choice: "none"`.
+
+**Fix:** Use the RHOAI 3.6 bundled vLLM image (`lib/manifests/maas/models/gpt-oss-20b/llm/model.yaml` pins it). As a temporary workaround for the 500 only, set the OLS provider type to `rhoai_vllm`, which uses Chat Completions instead of the Responses API.
+
+### Lightspeed app server 1/2 Ready, restarting with exit 137, logs "RHOKP MCP not ready (attempt N/36)"
+
+**Cause:** Normal on first install while the RHOKP docs service loads.
+
+**Fix:** Wait about 10 minutes.
+
+### Lightspeed "Illegal header value b'Bearer \x1b[0;36mDetected RHOAI version'"
+
+**Cause:** stdout pollution in `get_maas_api_key` (TRK-122): `detect_rhoai_version` printed to stdout, so the captured key included that line.
+
+**Fix:** Fixed in `demo/lib/rhoai-detect.sh`. Re-run `demo/lightspeed-demo/deploy.sh deploy` to re-mint a clean key.
 
 ## GPU Nodes
 

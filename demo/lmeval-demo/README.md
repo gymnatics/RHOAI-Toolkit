@@ -44,7 +44,20 @@ TTFT, ITL, throughput, latency under load.
 
 ```bash
 ./deploy.sh                    # Deploy infrastructure + EvalHub CR
-./deploy.sh --delete           # Remove
+./deploy.sh --lmeval-online    # Also allow LMEvalJobs to download from Hugging Face (opt-in, cluster-wide)
+./deploy.sh --lmeval-code-exec # ...and let dataset code run in job pods (opt-in, implies --lmeval-online)
+./deploy.sh --delete           # Remove (does not change the DSC LMEval policy)
+```
+
+**Security note.** `--lmeval-online` sets `spec.components.trustyai.eval.lmeval.permitOnline: allow` on the
+DataScienceCluster. This is a **cluster-wide** setting: every LMEvalJob in every namespace may then download
+datasets and tokenizers from Hugging Face. `--lmeval-code-exec` additionally sets `permitCodeExecution: allow`,
+which lets code shipped with a dataset run inside job pods (supply-chain risk); leave it off unless a task needs
+it (the toolkit's benchmarks do not set `allowCodeExecution`). Both are off by default. Revert with:
+
+```bash
+oc patch datasciencecluster default-dsc --type=merge -p \
+  '{"spec":{"components":{"trustyai":{"eval":{"lmeval":{"permitOnline":"deny","permitCodeExecution":"deny"}}}}}}'
 ```
 
 This deploys:
@@ -67,10 +80,24 @@ oc apply -f manifests/evalhub-postgresql.yaml -n lmeval-demo
 ./run-benchmark.sh truthful-math       # TruthfulQA + GSM8K
 ./run-benchmark.sh ifeval-bbh          # IFEval + BBH
 ./run-benchmark.sh all-english         # Run all English benchmarks
+./run-benchmark.sh --limit 20 mmlu     # Only the first 20 documents per task (quick demo run)
 ./run-benchmark.sh --status            # Check job progress
 ```
 
-The script auto-detects your deployed model and submits `LMEvalJob` CRs.
+The script auto-detects your deployed model and submits `LMEvalJob` CRs. Detection order:
+
+1. an InferenceService annotated `rhoai-toolkit/tokenizer-hf-id` (normally `qwen3-8b-eval` in namespace `llm`);
+2. otherwise the first non-embedding InferenceService (names matching `bge|e5-|embed|nomic-embed` are skipped);
+3. otherwise the first LLMInferenceService, which is refused unless you pass `--allow-llmisvc` (its in-cluster
+   path is the MaaS gateway and needs a MaaS API key, not the `lmeval-sa` token).
+
+Override with `--model`, `--model-ns`, `--tokenizer`. The tokenizer comes from the annotation above (or the
+LLMInferenceService `spec.model.name`); the script only prompts for it on an interactive terminal.
+The model endpoint is taken from the InferenceService `.status.address.url`, and the jobs authenticate with the
+`lmeval-sa-token` Secret (referenced via `secretKeyRef`, so no token is written into the CR).
+
+LMEvalJobs set `allowOnline: true`, so `run-benchmark.sh` first checks that online access is enabled and otherwise
+exits with the hint `demo/lmeval-demo/deploy.sh --lmeval-online`.
 
 ## Use EvalHub SDK (Workbench)
 
