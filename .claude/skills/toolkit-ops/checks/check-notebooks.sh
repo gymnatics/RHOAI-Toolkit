@@ -73,8 +73,8 @@ check_workbench() {  # ns wb area
 
     # Image tag vs RHOAI version (toolkit defaults to :3.4 tags; 3.5 images are 2025.2)
     local image; image="$(echo "$nb" | jq -r '.spec.template.spec.containers[0].image')"
-    if [ "$RHOAI_MM" = "3.5" ] && [[ "$image" == *:3.4 ]]; then
-        record "$area" "wb:$wb-image" WARN "Image ${image##*/} is a 3.4 tag on RHOAI 3.5" "lib/functions/workbench.sh:40 default; create_workbench never updates an existing Notebook"
+    if ver_ge "$RHOAI_MM" "3.5" && [[ "$image" == *:3.4 ]]; then
+        record "$area" "wb:$wb-image" WARN "Image ${image##*/} is a 3.4 tag on RHOAI $RHOAI_MM" "lib/functions/workbench.sh:40 default; create_workbench never updates an existing Notebook"
     fi
     [ -z "$(echo "$nb" | jq -r '.metadata.annotations["opendatahub.io/hardware-profile-name"] // empty')" ] && \
         record "$area" "wb:$wb-hwprofile" INFO "No hardware-profile annotation on the Notebook"

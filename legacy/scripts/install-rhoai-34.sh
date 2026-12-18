@@ -1,7 +1,13 @@
 #!/bin/bash
 ################################################################################
-# RHOAI 3.4 Installation Script
+# RHOAI 3.4 Installation Script  --  LEGACY / END OF LIFE / UNSUPPORTED
 # Installs Red Hat OpenShift AI 3.4 with all prerequisites
+#
+# RHOAI 3.4 reached end of life on 2026-11-16. This installer is kept under legacy/
+# for existing 3.4 clusters only and is no longer maintained or tested. Use
+# scripts/install-rhoai-36.sh (or scripts/install-rhoai-35.sh, EUS) for new installs.
+# It refuses to run without --i-know-eol (or an interactive y/N confirmation).
+# See legacy/README.md.
 #
 # Key changes from 3.3:
 #   - MaaS core GA (subscriptions replace tiers, API keys, llm-d)
@@ -28,7 +34,8 @@ set -e
 
 # Script directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# legacy/scripts/ -> repo root is two levels up (lib/ and lib/manifests resolve from there)
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # Source utilities
 source "$ROOT_DIR/lib/utils/colors.sh" 2>/dev/null || {
@@ -60,6 +67,7 @@ POSTGRES_CONNECTION=""
 CLUSTER_DOMAIN=""
 WAIT_TIMEOUT=600
 RHOAI_CHANNEL=""
+I_KNOW_EOL=false
 
 # Version identity, read by shared functions in install-common.sh
 # (check_prerequisites' error/warning text, etc.) so they don't need
@@ -69,7 +77,7 @@ RHOAI_MAX_VALIDATED_OCP=""   # unset on 3.4: no known upper bound was documented
 
 # RHOAI 3.4: MaaS infrastructure (maas-api, maas-controller, maas-db-config
 # secret, optional POC PostgreSQL) lives in redhat-ods-applications. (3.5+
-# moves this to redhat-ai-gateway-infra -- see install-rhoai-35.sh.) Kept as
+# moves this to redhat-ai-gateway-infra -- see scripts/install-rhoai-35.sh.) Kept as
 # a variable, not hardcoded, so shared functions in install-common.sh that
 # reference $MAAS_INFRA_NS work unmodified across both installers.
 MAAS_INFRA_NS="redhat-ods-applications"
@@ -93,6 +101,30 @@ print_banner() {
     echo -e "${MAGENTA}║          RHOAI 3.4 Installation Script                         ║${NC}"
     echo -e "${MAGENTA}╚════════════════════════════════════════════════════════════════╝${NC}"
     echo ""
+}
+
+# RHOAI 3.4 is EOL: show a banner and require --i-know-eol or an interactive y/N
+eol_banner_and_confirm() {
+    echo ""
+    echo -e "${YELLOW}╔════════════════════════════════════════════════════════════════╗${NC}"
+    echo -e "${YELLOW}║  RHOAI 3.4 reached end of life on 2026-11-16 -- UNSUPPORTED    ║${NC}"
+    echo -e "${YELLOW}╚════════════════════════════════════════════════════════════════╝${NC}"
+    echo -e "${YELLOW}Use scripts/install-rhoai-36.sh (or scripts/install-rhoai-35.sh, EUS) instead.${NC}"
+    echo ""
+    if [ "$I_KNOW_EOL" = true ]; then
+        return 0
+    fi
+    if [ -t 0 ]; then
+        local eol_confirm=""
+        read -p "Continue with the unsupported legacy 3.4 install anyway? (y/N): " eol_confirm
+        if [[ "$eol_confirm" =~ ^[Yy]$ ]]; then
+            return 0
+        fi
+    else
+        print_error "Refusing to run non-interactively without --i-know-eol"
+    fi
+    echo "Aborted."
+    exit 1
 }
 
 usage() {
@@ -125,6 +157,9 @@ usage() {
     echo "  --admin-group <name>   Admin group name (default: rhods-admins). user1 goes here."
     echo "  --user-group <name>    Regular user group name (default: rhods-users). user2+ go here."
     echo "  --user-password <pw>   Password for all demo users (default: openshift)"
+    echo ""
+    echo "  --i-know-eol           Acknowledge RHOAI 3.4 is EOL (2026-11-16) and unsupported;"
+    echo "                         required to proceed non-interactively"
     echo ""
     echo "  -h, --help             Show this help message"
     echo ""
@@ -790,6 +825,10 @@ main() {
                 USER_PASSWORD="$2"
                 shift 2
                 ;;
+            --i-know-eol)
+                I_KNOW_EOL=true
+                shift
+                ;;
             -h|--help)
                 usage
                 exit 0
@@ -802,6 +841,7 @@ main() {
         esac
     done
 
+    eol_banner_and_confirm
     print_banner
     check_prerequisites
     get_cluster_domain

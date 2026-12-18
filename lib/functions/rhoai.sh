@@ -36,6 +36,11 @@ get_rhoai_channel() {
             return 0
         fi
         local major="${version%%.*}"
+        # stable-<major>.x (rolling stream, e.g. stable-3.x on 3.6+) before fast-<major>.x
+        if echo "$channels" | tr ' ' '\n' | grep -qx "stable-${major}.x"; then
+            echo "stable-${major}.x"
+            return 0
+        fi
         if echo "$channels" | tr ' ' '\n' | grep -qx "fast-${major}.x"; then
             echo "fast-${major}.x"
             return 0
@@ -49,8 +54,8 @@ get_rhoai_channel() {
         fi
     fi
 
-    # Cluster unreachable — last-resort fallback
-    echo "fast-3.x"
+    # Cluster unreachable — last-resort fallback (fast-3.x is frozen/unpopulated on 3.6)
+    echo "stable-3.x"
 }
 
 # Fetch available RHOAI channels from the cluster
@@ -559,6 +564,12 @@ initialize_rhoai() {
 # Create DataScienceCluster (RHOAI 2.x)
 create_datasciencecluster_v1() {
     print_header "Creating DataScienceCluster (v1)"
+
+    # DSC v1 is not served on RHOAI 3.6+ (v3 is the storage version)
+    if declare -F is_rhoai_36_or_higher >/dev/null && is_rhoai_36_or_higher; then
+        print_error "DataScienceCluster v1 is not served on RHOAI 3.6+; use scripts/install-rhoai-36.sh"
+        return 1
+    fi
     
     if oc get datascienceclusters.datasciencecluster.opendatahub.io default-dsc &>/dev/null; then
         print_success "DataScienceCluster already exists"
@@ -1431,6 +1442,32 @@ enable_tp_features_interactive() {
         "aiAssetCustomEndpoints|AI Asset Custom Endpoints|Gen AI Studio"
         "globalProjectPrompts|Global Project Prompts|Gen AI Studio"
     )
+
+    # RHOAI 3.6+: connectionTest was removed from the CRD and externalModels is frozen
+    # (RHAI-151180 rejects the WHOLE patch) -> never offer them; externalVectorStores moved
+    # TP -> Developer Preview in 3.6, so it is not offered here either. Add the new 3.6 TP keys.
+    if declare -F is_rhoai_36_or_higher >/dev/null && is_rhoai_36_or_higher; then
+        local filtered_features=()
+        local f_entry
+        for f_entry in "${tp_features[@]}"; do
+            case "$f_entry" in
+                connectionTest\|*|externalModels\|*|externalVectorStores\|*|dataConnectHub\|*) continue ;;
+            esac
+            filtered_features+=("$f_entry")
+        done
+        filtered_features+=(
+            "skillRegistry|Skill Registry|Agents"
+            "genAiImageUpload|GenAI Image Upload (Playground)|Gen AI Studio"
+            "genAiAudioUpload|GenAI Audio Upload (Playground)|Gen AI Studio"
+            "genAiAgentDeployment|GenAI Agent Deployment|Gen AI Studio"
+            "genAiMcpRegistryServers|GenAI MCP Registry Servers|Gen AI Studio"
+            "modelCapabilities|Model Capabilities|Model Serving"
+            "inferencePriorityField|Inference Priority Field|Model Serving"
+            "dataRegistry|Data Registry|Data"
+            "hardwareProfileDRA|Hardware Profile DRA (resource claim templates)|Infrastructure"
+        )
+        tp_features=("${filtered_features[@]}")
+    fi
 
     # Read current state
     local current_config

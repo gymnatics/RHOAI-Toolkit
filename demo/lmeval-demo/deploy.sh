@@ -365,9 +365,30 @@ else
     EVALHUB_OVERRIDE="https://evalhub.${EVALHUB_NAMESPACE}.svc:8443"
 fi
 
+# Tokenizer for the model the notebooks actually evaluate (DIRECT_MODEL_NAME,
+# normally the qwen3-8b-eval InferenceService above), NOT the MaaS
+# LLMInferenceService behind HF_MODEL_ID. A wrong ID either loads another
+# model's tokenizer or, for a served name like "qwen3-8b-eval", fails as
+# "Gated HuggingFace tokenizer error" (HF answers 401 for unknown repos).
+EVAL_TOKENIZER_HF_ID=""
+if [ -n "${DIRECT_MODEL_NAME:-}" ]; then
+    EVAL_TOKENIZER_HF_ID=$(oc get inferenceservice "${DIRECT_MODEL_NAME}" -n "${DIRECT_MODEL_NS}" \
+        -o jsonpath='{.metadata.annotations.rhoai-toolkit/tokenizer-hf-id}' 2>/dev/null || true)
+    if [ -z "$EVAL_TOKENIZER_HF_ID" ]; then
+        EVAL_TOKENIZER_HF_ID=$(oc get llminferenceservice "${DIRECT_MODEL_NAME}" -n "${DIRECT_MODEL_NS}" \
+            -o jsonpath='{.spec.model.name}' 2>/dev/null || true)
+    fi
+    # Clusters where qwen3-8b-eval predates the annotation
+    if [ -z "$EVAL_TOKENIZER_HF_ID" ] && [ "${DIRECT_MODEL_NAME}" = "qwen3-8b-eval" ]; then
+        EVAL_TOKENIZER_HF_ID="Qwen/Qwen3-8B"
+    fi
+fi
+EVAL_TOKENIZER_HF_ID="${EVAL_TOKENIZER_HF_ID:-${HF_MODEL_ID:-Qwen/Qwen3-8B}}"
+print_info "Tokenizer for ${DIRECT_MODEL_NAME:-eval model}: ${EVAL_TOKENIZER_HF_ID}"
+
 inject_notebook_env "$NAMESPACE" \
     "MLFLOW_TRACKING_URI=https://mlflow.${EVALHUB_NAMESPACE}.svc:8443/mlflow" \
-    "TOKENIZER_HF_ID=${HF_MODEL_ID:-Qwen/Qwen3-8B}" \
+    "TOKENIZER_HF_ID=${EVAL_TOKENIZER_HF_ID}" \
     "LIMIT=5" \
     "MODEL_SERVED_NAME=${MODEL_SERVED_NAME}" \
     "HF_MODEL_ID=${HF_MODEL_ID}" \

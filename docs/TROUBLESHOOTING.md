@@ -351,6 +351,154 @@ The RHOAI Dashboard and CLI configurations interfere with each other. Changes in
 
 ---
 
+## RHOAI 3.6
+
+### Upgrade from 3.5 resets dashboard / Feast / model registry to `Removed` (RHAI-12854)
+
+**Symptom:** After the 3.5 → 3.6 OLM upgrade the DataScienceCluster shows `dashboard`, `feast` and `modelregistry` as `Removed`, and the corresponding components disappear.
+
+**Cause:** Known issue RHAI-12854: the upgrade can reset these DSC component states to `Removed`.
+
+**Fix:** Run the read-only preflight before approving the 3.6 InstallPlan; it records the current states. Print the workaround with:
+```bash
+./scripts/preflight-rhoai-36-upgrade.sh --print-workaround
+```
+The workaround (`lib/manifests/rhoai/upgrade-36-workaround.txt`): scale `rhods-operator` (namespace `redhat-ods-operator`) to 0 before approving the 3.6 InstallPlan, approve it, scale the operator back after the new CSV installs, then restore the recorded DSC states. The toolkit never runs this automatically. The upgrade source must be 3.5.3 or later; on an older 3.5.x, upgrade to the latest 3.5 first.
+
+### Upgrade blocked: `trainingoperator` / `kserve.wva` Managed, `kserve.modelsAsService` Managed, or v1 in `storedVersions`
+
+**Symptom:** `scripts/preflight-rhoai-36-upgrade.sh` exits non-zero, or `install-rhoai-36.sh` refuses to run on an existing 3.5.x install.
+
+**Cause:** DSC v3 removes `trainingoperator` (use Trainer v2), `kserve.wva` and `kserve.modelsAsService` (use `aigateway.modelsAsAService`). DSC v1 is no longer served, so the DSC CRD must not list v1 in `status.storedVersions`.
+
+**Fix:** Set `trainingoperator` and `kserve.wva` to a non-Managed state, and migrate MaaS to `aigateway.modelsAsAService` (`setup-maas.sh` migrates the old field). For v1 in `storedVersions`, the preflight prints `rhai-cli migrate run --migration dsc.storage-version.migrate` (image `registry.redhat.io/rhoai/rhai-cli-rhel9:v3.6`). Re-run the preflight until it exits 0, then pass `--upgrade-ack` to `install-rhoai-36.sh`.
+
+### `install-rhoai-minimal.sh` says 3.6 is not supported
+
+**Symptom:** `install-rhoai-minimal.sh` prints a message and exits when the cluster is on RHOAI 3.6.
+
+**Cause:** The minimal installer does not support 3.6.
+
+**Fix:** Use `./scripts/install-rhoai-36.sh`.
+
+### DSC component reads come back empty on 3.6
+
+**Symptom:** `oc get datasciencecluster ... -o jsonpath='{.spec.components.modelregistry.managementState}'` (or `feastoperator`, `dashboard.managementState`) prints nothing on 3.6.
+
+**Cause:** `oc` returns the v3 storage version on 3.6. Paths moved: `dashboard.standard.managementState`, `aiHub` (was `modelregistry`), `data.featureStore` (was `feastoperator`), `aigateway.modelsAsAService`. Conditions were renamed (`AIHubReady`, `DataReady`, `MaaSPortalAvailable`).
+
+**Fix:** In toolkit scripts use `dsc_component_state` / `dsc_set_component_state` / `dsc_condition_name` (`lib/utils/rhoai-version.sh`), which map logical names (`dashboard`, `modelregistry`, `feast`, `maas`, `llamastack`, `trainingoperator`) to v2 or v3 paths. By hand, read the v3 path.
+
+### GPU model pod evicted: "The node was low on resource: ephemeral-storage"
+
+**Symptom:** An LLMInferenceService with a large modelcar (for example gpt-oss-20b, ~41 GB image) never becomes Ready; the pod is evicted after the image pull, and `nfd-worker` pods on the same node are evicted too.
+
+**Cause:** The GPU node's root disk is too small. Toolkit-created GPU MachineSets used to copy the worker MachineSet's disk (100 GB on RHDP/IPI defaults), and the image plus extraction crosses the kubelet eviction threshold.
+
+**Fix:** New installs pass `--volume-size ${GPU_VOLUME_SIZE:-250}` to `scripts/create-gpu-machineset.sh`. On an existing cluster: `oc edit machineset <gpu-ms> -n openshift-machine-api` and set `spec.template.spec.providerSpec.value.blockDevices[0].ebs.volumeSize` to `250`, then delete the GPU machines so they are recreated (the model re-pulls), or use a smaller model (`deploy-maas-model.sh --model qwen3-8b`).
+
+### AutoRAG demo: `OGXServer "autorag-ogx" is invalid: tls is required when external access is enabled`
+
+**Symptom:** `demo/autorag-demo/deploy.sh` stops after pgvector; `autorag-ogx`, `llama-stack-config` and `autorag-ogx-connection` are missing.
+
+**Cause:** RHOAI 3.6's OGX operator requires `spec.network.externalAccess.hostname` and `.tls.secretName` whenever `externalAccess.enabled` is true.
+
+**Fix:** The demo manifest no longer enables `externalAccess` (the demo uses the internal `autorag-ogx-service` URL). Pull the latest toolkit and re-run the deploy script. For your own OGXServers, either drop `externalAccess` or set `hostname` plus a TLS secret.
+
+### `setup-mcp-servers.sh`: MCPServer invalid on 3.6
+
+**Symptom:** `setup-mcp-servers.sh: MCPServer invalid: spec.config.storage[0].path: Required value` (and `source: Required value`).
+
+**Cause:** RHOAI 3.6 stores MCPServer as `v1beta1` (`v1alpha1` is deprecated). Storage items changed from `{name, mountPath, volumeSource}` to `{path, permissions, source: {type, configMap|secret|emptyDir}}`, so the old shape is rejected.
+
+**Fix:** The toolkit now renders `lib/manifests/mcp/mcpserver-*-36.yaml.tmpl` on 3.6 and the unchanged `-35` templates on 3.5. Pull the latest toolkit and re-run `scripts/setup-mcp-servers.sh`.
+
+### `oc-mcp-server` pod in CrashLoopBackOff: `invalid toolset name: observability`
+
+**Symptom:** The MCPServer is Accepted but not Available; the pod logs `Error: invalid toolset name: observability`.
+
+**Cause:** Newer builds of the floating `openshift-mcp-server-rhel9:0.4` image split the `observability` toolset into `observability/logs`, `observability/metrics`, `observability/otelcol` and `observability/traces`. Affects RHOAI 3.5 and 3.6 (same image).
+
+**Fix:** The toolkit templates now pass `--toolsets core,config,openshift,observability/metrics`. Re-run `scripts/setup-mcp-servers.sh`; it waits on the MCPServer `Available` condition.
+
+### Dashboard patch rejected / flags not applied (`externalModels`, `connectionTest`)
+
+**Symptom:** `oc patch odhdashboardconfig` fails with a CEL or schema validation error and none of the flags in the patch take effect.
+
+**Cause:** On 3.6 `externalModels` is deprecated and frozen: writing it makes CEL reject the whole patch (RHAI-151180). `connectionTest` was removed from the CRD and writes are rejected.
+
+**Fix:** Remove both keys from the patch. The toolkit's `odh-dashboard-config-36-*.yaml` manifests never write them. toolkit-ops checks `flag-externalModels` and `flag-connectionTest` report them. Some MaaS guides still say to set `externalModels` true; that contradicts the frozen flag on 3.6.
+
+### MaaS endpoints accept unauthenticated requests / Kuadrant `MissingDependency` (RHCL fail-open)
+
+**Symptom:** Requests to the MaaS gateway without credentials succeed, or the Kuadrant CR is not Ready with reason `MissingDependency`. `./scripts/diagnose-maas.sh` reports `kuadrant-missing-dependency` (FAIL).
+
+**Cause:** Known issue (RHCL 1.4.3 / 1.5.0): RHCL fails open if the Kuadrant operator started before Authorino, Limitador or the Gateway provider.
+
+**Fix:** The toolkit runs `ensure_kuadrant_not_fail_open` (`lib/functions/rhcl-install.sh`) after `maas-default-gateway` is Programmed (from `setup-maas.sh` and `install-rhoai-36.sh`). It restarts the Kuadrant controller once and re-checks. Manual equivalent (the Kuadrant operator namespace is `openshift-operators` on 3.5+):
+```bash
+oc delete pod -n openshift-operators -l app=kuadrant,control-plane=controller-manager
+```
+RHCL 1.5 requires exactly one Kuadrant CR; the function warns if there are more.
+
+### Bedrock / Vertex external models never become ready (RHAI-153741)
+
+**Symptom:** An ExternalProvider using `oauth2` or `sigv4` auth (Bedrock, Vertex presets) never reconciles on 3.6.0.
+
+**Cause:** RHAI-153741: only `apikey` and `bearer` auth work on exactly RHOAI 3.6.0.
+
+**Fix:** `deploy-external-model.sh` blocks `oauth2`/`sigv4` on 3.6.0 unless `--force`, and warns if the patch version is unknown. Use `apikey`/`bearer` providers on 3.6.0.
+
+### ExternalModels return 401/403 after adding a guardrail (RHAI-151963)
+
+**Symptom:** After an AIGuardrail is attached to a tenant or subscription, its ExternalModels return 401/403.
+
+**Cause:** RHAI-151963: any AIGuardrail on a tenant/subscription makes the ExternalModels it serves return 401/403.
+
+**Fix:** Do not attach guardrails to tenants that serve ExternalModels. FMS Guardrails itself is removed in 3.6 (use `scripts/deploy-nemo-guardrails.sh`).
+
+### LLMInferenceService stuck `HTTPRoutesNotReady` with several models on the MaaS gateway (RHAI-147650)
+
+**Symptom:** New LLMInferenceServices stay `HTTPRoutesNotReady` once more than one model is on the MaaS gateway; istiod is crashing.
+
+**Cause:** RHAI-147650: istiod (OSSM 1.30.4) crashes with more than one model on the MaaS gateway.
+
+**Fix:** None known. It affects multi-model MaaS demos.
+
+### GPU dashboards empty on 3.6 (RHAI-139289)
+
+**Symptom:** Observe & monitor GPU panels are empty with GPU Operator 26.7.3 / dcgm-exporter 4.9.
+
+**Cause:** RHAI-139289 (DCGM metric rename) is not fixed in 3.6.0. toolkit-ops check `infra/gpu-dcgm-metrics` WARNs on 3.6 (env `DCGM_FIXED_IN` marks the fixing release once known).
+
+**Fix:** The dcgm-exporter pin still applies; see [Observability Dashboard — GPU Metrics Show "No data" (GPU Operator 26.7.3 / dcgm-exporter 4.9)](#observability-dashboard--gpu-metrics-show-no-data-gpu-operator-2673--dcgm-exporter-49) and `scripts/fix-dcgm-exporter-metrics.sh`.
+
+### AI Hub `CatalogStartupFailed` after upgrade in a restricted network (RHAI-59434)
+
+**Symptom:** After the upgrade the AI Hub model catalog reports `CatalogStartupFailed` in a restricted network.
+
+**Cause:** Known issue RHAI-59434.
+
+**Fix:** No workaround is published for 3.6.0. Inspect the catalog status with `oc get aihub,catalog -A -o yaml` and track RHAI-59434 for the fix.
+
+### Tempo traces not exported on port 4317 (RHAI-23193)
+
+**Symptom:** Trace export to Tempo on port 4317 fails.
+
+**Cause:** Known issue RHAI-23193.
+
+**Fix:** Patch the Tempo Service to add port 4317 with `targetPort: grpc-public`.
+
+### `uv` missing in the 3.6 CUDA training image (RHAI-51283)
+
+**Symptom:** The GRPO LoRA training example fails because `uv` is not found.
+
+**Cause:** RHAI-51283: `uv` was removed from the 3.6 CUDA training image.
+
+**Fix:** No workaround is published for 3.6.0; track RHAI-51283. The toolkit ships no GRPO demo, so no toolkit path is affected.
+
+---
+
 ## MaaS / RHOAI 3.5
 
 ### MaaS Gateway Returns HTTP 500 Before First Model Is Deployed (Missing Authorino TLS EnvoyFilter)

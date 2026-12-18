@@ -107,7 +107,8 @@ MOCK_OC_FIXTURE="$WORK/fixture-dcgm-pinned-new.json" run infra-dcgm-pinned-new c
 expect "$WORK/infra-dcgm-pinned-new.tsv" infra gpu-dcgm-metrics WARN
 grep -q 're-validate' "$WORK/infra-dcgm-pinned-new.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: dcgm re-validate WARN missing"; }
 MOCK_OC_FIXTURE="$WORK/fixture-dcgm-36.json" run infra-dcgm-36 check-infra.sh
-expect "$WORK/infra-dcgm-36.tsv" infra gpu-dcgm-metrics INFO
+# RHAI-139289 is NOT fixed in 3.6.0 (DCGM_FIXED_IN unset): still WARN on 3.6
+expect "$WORK/infra-dcgm-36.tsv" infra gpu-dcgm-metrics WARN
 
 run platform check-platform.sh
 expect "$WORK/platform.tsv" operators rhods-operator PASS
@@ -310,6 +311,76 @@ expect "$WORK/demos-feast-empty.tsv" demo:feast-demo "feastperms:banking" FAIL
 
 run json check-infra.sh --json
 jq -e '.totals.PASS > 0 and (.results | length) > 5' "$WORK/json.out" >/dev/null && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: --json output not valid"; }
+
+# --- RHOAI 3.6.0 fixture (make-fixture.py --version 3.6) -----------------------------------------
+python3 -I "$T/make-fixture.py" "$WORK/fixture-36.json" --version 3.6 >/dev/null
+python3 -I - "$WORK/fixture-36.json" "$WORK/fixture-36-missingdep.json" "$WORK/fixture-36-extmodels.json" "$WORK/fixture-36-old-rhcl.json" <<'PY'
+import copy, json, sys
+base = json.load(open(sys.argv[1]))
+def variant(path, fn):
+    f = copy.deepcopy(base)
+    fn(f["resources"])
+    json.dump(f, open(path, "w"))
+def missingdep(rs):
+    for r in rs:
+        if r["kind"] == "Kuadrant":
+            r["status"]["conditions"] = [{"type": "Ready", "status": "False", "reason": "MissingDependency", "message": "x"}]
+def extmodels(rs):
+    for r in rs:
+        if r["kind"] == "OdhDashboardConfig":
+            r["spec"]["dashboardConfig"]["externalModels"] = True
+            r["spec"]["dashboardConfig"]["connectionTest"] = False
+def oldrhcl(rs):
+    for r in rs:
+        if r["kind"] == "ClusterServiceVersion" and r["metadata"]["name"].startswith("rhcl-operator"):
+            r["metadata"]["name"] = "rhcl-operator.v1.4.2"; r["spec"]["version"] = "1.4.2"
+        if r["kind"] == "Subscription" and r["metadata"]["name"] == "rhcl-operator":
+            r["status"]["installedCSV"] = "rhcl-operator.v1.4.2"
+variant(sys.argv[2], missingdep); variant(sys.argv[3], extmodels); variant(sys.argv[4], oldrhcl)
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-36.json" run platform-36 check-platform.sh
+expect "$WORK/platform-36.tsv" platform rhoai-lifecycle PASS
+expect "$WORK/platform-36.tsv" platform dsc-phase PASS
+expect "$WORK/platform-36.tsv" operators rhcl-version-36 PASS
+expect "$WORK/platform-36.tsv" dsc dashboard PASS
+expect "$WORK/platform-36.tsv" dsc data PASS
+expect "$WORK/platform-36.tsv" dsc aiHub PASS
+expect "$WORK/platform-36.tsv" dsc ogx FAIL
+expect "$WORK/platform-36.tsv" dashboard flags PASS
+expect "$WORK/platform-36.tsv" dashboard flag-agentsCatalog WARN
+grep -q 'datasciencecluster-v3-36.yaml' "$WORK/platform-36.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: 3.6 DSC drift not compared to datasciencecluster-v3-36.yaml"; }
+if awk -F'\t' '$1=="dsc" && $3=="WARN" && $4 ~ /but toolkit manifest/ && $2 != "mcplifecycleoperator"' "$WORK/platform-36.tsv" | grep -q .; then
+    fail=$((fail+1)); echo "  FAIL: unexpected 3.6 DSC drift: $(awk -F'\t' '$1=="dsc" && $3=="WARN"' "$WORK/platform-36.tsv")"; else pass=$((pass+1)); fi
+MOCK_OC_FIXTURE="$WORK/fixture-36-extmodels.json" run platform-36-ext check-platform.sh
+expect "$WORK/platform-36-ext.tsv" dashboard flag-externalModels FAIL
+expect "$WORK/platform-36-ext.tsv" dashboard flag-connectionTest FAIL
+MOCK_OC_FIXTURE="$WORK/fixture-36-old-rhcl.json" run platform-36-rhcl check-platform.sh
+expect "$WORK/platform-36-rhcl.tsv" operators rhcl-version-36 WARN
+MOCK_OC_FIXTURE="$WORK/fixture-36.json" run maas-36 check-maas.sh --no-diagnose
+expect "$WORK/maas-36.tsv" maas enabled PASS
+expect "$WORK/maas-36.tsv" maas kuadrant PASS
+expect "$WORK/maas-36.tsv" maas payload-processing INFO
+MOCK_OC_FIXTURE="$WORK/fixture-36-missingdep.json" run maas-36-missingdep check-maas.sh --no-diagnose
+expect "$WORK/maas-36-missingdep.tsv" maas kuadrant FAIL
+grep -q 'app=kuadrant,control-plane=controller-manager' "$WORK/maas-36-missingdep.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: MissingDependency hint lacks the app=kuadrant selector"; }
+MOCK_OC_FIXTURE="$WORK/fixture-36.json" run infra-36 check-infra.sh
+expect "$WORK/infra-36.tsv" infra ocp-version PASS
+grep -q 'RHOAI 3.6 SC' "$WORK/infra-36.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: infra ocp-version not evaluated against the 3.6 window"; }
+
+# Lifecycle: 3.5 = PASS (EUS), 3.4 = FAIL (EOL 2026-11-16)
+expect "$WORK/platform.tsv" platform rhoai-lifecycle PASS
+python3 -I - "$WORK/fixture.json" "$WORK/fixture-34.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))
+for r in f["resources"]:
+    if r["kind"] == "ClusterServiceVersion" and r["metadata"]["name"].startswith("rhods-operator"):
+        r["metadata"]["name"] = "rhods-operator.v3.4.1"; r["spec"]["version"] = "3.4.1"
+    if r["kind"] == "Subscription" and r["metadata"]["name"] == "rhods-operator":
+        r["status"]["installedCSV"] = "rhods-operator.v3.4.1"
+json.dump(f, open(sys.argv[2], "w"))
+PY
+MOCK_OC_FIXTURE="$WORK/fixture-34.json" run platform-34 check-platform.sh
+expect "$WORK/platform-34.tsv" platform rhoai-lifecycle FAIL
 
 # End to end: run-all with report
 export TOOLKIT_OPS_RESULTS="$WORK/all.tsv"; : > "$TOOLKIT_OPS_RESULTS"

@@ -131,6 +131,11 @@ case "$1 $2" in
         done
         echo "kind: ConfigMap"; exit 0 ;;
     "patch configmap") printf '%s' "$pval" > "$S/patch-body"; exit 0 ;;
+    "patch datasciencecluster")
+        pf=""; pp=""
+        for a in "$@"; do [ "$pp" = "--patch-file" ] && pf="$a"; pp="$a"; done
+        [ -n "$pf" ] && cat "$pf" > "$S/dsc-patch"
+        exit 0 ;;
     "apply -f") if [ "$3" = "-" ]; then cat > "$S/applied"; else cp "$3" "$S/applied" 2>/dev/null; fi; grep -q 'kind: HardwareProfile' "$S/applied" 2>/dev/null && echo 888 > "$S/hwp"; exit "${OC_APPLY_RC:-0}" ;;
     "apply -n") cat > /dev/null; exit "${OC_APPLY_RC:-0}" ;;
     "exec "*|"exec"*)
@@ -877,6 +882,170 @@ for f in lib/functions/dcgm-exporter.sh scripts/fix-dcgm-exporter-metrics.sh lib
 done
 run /bin/bash "$ROOT_DIR/scripts/fix-dcgm-exporter-metrics.sh" -h
 expect "dcgm scripts: bash -n clean, -h lists --revert --status --dry-run" "$([ -z "$SYN_BAD" ] && [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q -- '--revert' && printf '%s' "$OUT" | grep -q -- '--status' && printf '%s' "$OUT" | grep -q -- '--dry-run'; echo $?)" "bad:$SYN_BAD rc=$RC"
+
+################################################################################
+echo "== RHOAI 3.6 plumbing =="
+V36_LIB="source '$ROOT_DIR/lib/utils/rhoai-version.sh'"
+# ver_check <RHOAI_VERSION> <MAJOR> <MINOR> <X.Y> -> prints yes/no
+ver_check() {
+    /bin/bash -c "$V36_LIB; RHOAI_VERSION='$1'; RHOAI_MAJOR_VERSION='$2'; RHOAI_MINOR_VERSION='$3'; if rhoai_version_ge $4; then echo yes; else echo no; fi" 2>/dev/null
+}
+expect "rhoai_version_ge: 3.4.x vs 3.5 -> no" "$([ "$(ver_check 3.4.2 3 4 3.5)" = no ]; echo $?)"
+expect "rhoai_version_ge: 3.5.2 vs 3.5 -> yes" "$([ "$(ver_check 3.5.2 3 5 3.5)" = yes ]; echo $?)"
+expect "rhoai_version_ge: 3.5.2 vs 3.6 -> no" "$([ "$(ver_check 3.5.2 3 5 3.6)" = no ]; echo $?)"
+expect "rhoai_version_ge: 3.6.0 vs 3.6 -> yes" "$([ "$(ver_check 3.6.0 3 6 3.6)" = yes ]; echo $?)"
+expect "rhoai_version_ge: 3.6.x (fallback) vs 3.6 -> yes" "$([ "$(ver_check 3.6.x 3 6 3.6)" = yes ]; echo $?)"
+expect "rhoai_version_ge: 4.0.0 vs 3.6 -> yes" "$([ "$(ver_check 4.0.0 4 0 3.6)" = yes ]; echo $?)"
+expect "rhoai_version_ge: 3.x (undetermined) vs 3.5 -> no" "$([ "$(ver_check 3.x 3 0 3.5)" = no ]; echo $?)"
+expect "rhoai_version_ge: 3.x (undetermined) vs 3.6 -> no" "$([ "$(ver_check 3.x 3 0 3.6)" = no ]; echo $?)"
+expect "rhoai_version_ge: unknown vs 3.5 -> no" "$([ "$(ver_check unknown 0 0 3.5)" = no ]; echo $?)"
+
+# dsc_component_path
+dpath() { /bin/bash -c "$V36_LIB; RHOAI_VERSION='$1'; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION='$2'; dsc_component_path $3; echo rc=\$?" 2>/dev/null | tr '\n' ' '; }
+expect "dsc_component_path 3.5: dashboard/modelregistry/feast/maas" "$([ "$(dpath 3.5.2 5 dashboard)" = '["dashboard"] rc=0 ' ] && [ "$(dpath 3.5.2 5 modelregistry)" = '["modelregistry"] rc=0 ' ] && [ "$(dpath 3.5.2 5 feast)" = '["feastoperator"] rc=0 ' ] && [ "$(dpath 3.5.2 5 maas)" = '["aigateway","modelsAsAService"] rc=0 ' ]; echo $?)" "$(dpath 3.5.2 5 maas)"
+expect "dsc_component_path 3.4: maas -> kserve.modelsAsService" "$([ "$(dpath 3.4.1 4 maas)" = '["kserve","modelsAsService"] rc=0 ' ]; echo $?)"
+expect "dsc_component_path 3.6: dashboard/modelregistry/feast/maas" "$([ "$(dpath 3.6.0 6 dashboard)" = '["dashboard","standard"] rc=0 ' ] && [ "$(dpath 3.6.0 6 modelregistry)" = '["aiHub"] rc=0 ' ] && [ "$(dpath 3.6.0 6 feast)" = '["data","featureStore"] rc=0 ' ] && [ "$(dpath 3.6.0 6 maas)" = '["aigateway","modelsAsAService"] rc=0 ' ]; echo $?)" "$(dpath 3.6.0 6 feast)"
+expect "dsc_component_path 3.6: llamastack/trainingoperator -> rc=2" "$([ "$(dpath 3.6.0 6 llamastack)" = 'rc=2 ' ] && [ "$(dpath 3.6.0 6 trainingoperator)" = 'rc=2 ' ]; echo $?)" "$(dpath 3.6.0 6 llamastack)"
+
+# dsc_set_component_state on 3.6 patches aiHub (not modelregistry)
+reset_state
+run /bin/bash -c "$V36_LIB; RHOAI_VERSION=3.6.0; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=6; dsc_set_component_state modelregistry Managed"
+expect "dsc_set_component_state modelregistry Managed (3.6): patch has aiHub, no modelregistry" "$([ "$RC" -eq 0 ] && [ "$(jq -r '.spec.components.aiHub.managementState' "$WORK/state/dsc-patch" 2>/dev/null)" = Managed ] && ! grep -q modelregistry "$WORK/state/dsc-patch"; echo $?)" "rc=$RC $OUT $(cat "$WORK/state/dsc-patch" 2>/dev/null)"
+reset_state
+run /bin/bash -c "$V36_LIB; RHOAI_VERSION=3.5.2; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=5; dsc_set_component_state modelregistry Managed"
+expect "dsc_set_component_state modelregistry Managed (3.5): patch has modelregistry" "$([ "$RC" -eq 0 ] && [ "$(jq -r '.spec.components.modelregistry.managementState' "$WORK/state/dsc-patch" 2>/dev/null)" = Managed ]; echo $?)" "rc=$RC $OUT"
+expect "dsc_condition_name: 3.6 AIHubReady/DataReady, 3.5 ModelRegistryReady" "$([ "$(/bin/bash -c "$V36_LIB; RHOAI_VERSION=3.6.0; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=6; dsc_condition_name modelregistry; dsc_condition_name feast" | tr '\n' ' ')" = 'AIHubReady DataReady ' ] && [ "$(/bin/bash -c "$V36_LIB; RHOAI_VERSION=3.5.2; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=5; dsc_condition_name modelregistry")" = ModelRegistryReady ]; echo $?)"
+
+################################################################################
+echo "== RHOAI 3.6 manifests =="
+M36="$ROOT_DIR/lib/manifests"
+if [ -z "$REAL_YQ" ]; then
+    skip "3.6 manifest assertions (mikefarah yq v4 not installed)"
+else
+    DSC36="$M36/rhoai/datasciencecluster-v3-36.yaml"
+    expect "DSC 3.6: apiVersion is datasciencecluster.opendatahub.io/v3" "$([ "$("$REAL_YQ" '.apiVersion' "$DSC36")" = "datasciencecluster.opendatahub.io/v3" ]; echo $?)"
+    expect "DSC 3.6: removed v2 components absent (modelregistry, feastoperator, trainingoperator, llamastackoperator)" "$("$REAL_YQ" -e '(.spec.components | has("modelregistry") or has("feastoperator") or has("trainingoperator") or has("llamastackoperator")) == false' "$DSC36" >/dev/null 2>&1; echo $?)"
+    expect "DSC 3.6: kserve has no wva, modelsAsService, defaultDeploymentMode" "$("$REAL_YQ" -e '(.spec.components.kserve | has("wva") or has("modelsAsService") or has("defaultDeploymentMode")) == false' "$DSC36" >/dev/null 2>&1; echo $?)"
+    expect "DSC 3.6: dashboard uses standard.managementState, no flat managementState" "$([ "$("$REAL_YQ" '.spec.components.dashboard.standard.managementState' "$DSC36")" = Managed ] && "$REAL_YQ" -e '(.spec.components.dashboard | has("managementState")) == false' "$DSC36" >/dev/null 2>&1; echo $?)"
+    expect "DSC 3.6: dashboard.standard precedes maasPortal (toolkit-ops parser order)" "$([ "$("$REAL_YQ" '.spec.components.dashboard | keys | .[0]' "$DSC36")" = standard ]; echo $?)"
+    expect "DSC 3.6: aiHub Managed with instancesNamespace; data.featureStore Managed" "$([ "$("$REAL_YQ" '.spec.components.aiHub.instancesNamespace' "$DSC36")" = rhoai-model-registries ] && [ "$("$REAL_YQ" '.spec.components.data.featureStore.managementState' "$DSC36")" = Managed ] && [ "$("$REAL_YQ" '.spec.components.aigateway.modelsAsAService.managementState' "$DSC36")" = Managed ]; echo $?)"
+    expect "DSC 3.6: data has no managementState of its own" "$("$REAL_YQ" -e '(.spec.components.data | has("managementState")) == false' "$DSC36" >/dev/null 2>&1; echo $?)"
+    DASH_BAD=""
+    for f in base tp observability; do
+        "$REAL_YQ" -o=json '.' "$M36/rhoai/odh-dashboard-config-36-$f.yaml" 2>/dev/null | jq -e . >/dev/null 2>&1 || DASH_BAD="$DASH_BAD parse:$f"
+        grep -qE 'externalModels|connectionTest|maasAuthPolicies' "$M36/rhoai/odh-dashboard-config-36-$f.yaml" && DASH_BAD="$DASH_BAD deny:$f"
+    done
+    expect "dashboard 3.6 patches parse and never contain externalModels, connectionTest, maasAuthPolicies" "$([ -z "$DASH_BAD" ]; echo $?)" "$DASH_BAD"
+    # Developer Preview flags (UI "Dev Preview" label in odh-dashboard rhoai-3.6) must not be in the TP set
+    expect "dashboard 3.6 TP patch sets no Developer Preview flags (dataConnectHub, externalVectorStores, workbenchesV2)" "$("$REAL_YQ" -e '.spec.dashboardConfig | (has("dataConnectHub") or has("externalVectorStores") or has("workbenchesV2")) == false' "$M36/rhoai/odh-dashboard-config-36-tp.yaml" >/dev/null 2>&1; echo $?)"
+    # RHOAI 3.6 OGX CEL: externalAccess.enabled requires hostname + tls. Every toolkit OGXServer must either
+    # not enable externalAccess or set both.
+    OGX_BAD=""
+    for f in $(grep -rl 'kind: OGXServer' "$M36" "$M36/../../demo" 2>/dev/null); do
+        "$REAL_YQ" -e 'select(.kind=="OGXServer") | (.spec.network.externalAccess // {}) | ((.enabled != true) or (has("hostname") and has("tls")))' "$f" 2>/dev/null | grep -q false && OGX_BAD="$OGX_BAD $f"
+    done
+    expect "OGXServer manifests satisfy the 3.6 externalAccess CEL (enabled => hostname + tls)" "$([ -z "$OGX_BAD" ]; echo $?)" "$OGX_BAD"
+    expect "dashboard 3.6 base sets GA flags (genAiStudio, automl, autorag, promptManagement, nimWizard)" "$("$REAL_YQ" -e '[.spec.dashboardConfig.genAiStudio, .spec.dashboardConfig.automl, .spec.dashboardConfig.autorag, .spec.dashboardConfig.promptManagement, .spec.dashboardConfig.nimWizard] | all' "$M36/rhoai/odh-dashboard-config-36-base.yaml" >/dev/null 2>&1; echo $?)"
+    expect "RHCL 3.6 subscription: stable-1.5/Automatic, memory limit 2Gi, request 512Mi" "$([ "$("$REAL_YQ" '.spec.channel' "$M36/rhcl/rhcl-operator-36.yaml")" = stable-1.5 ] && [ "$("$REAL_YQ" '.spec.installPlanApproval' "$M36/rhcl/rhcl-operator-36.yaml")" = Automatic ] && [ "$("$REAL_YQ" '.spec.config.resources.limits.memory' "$M36/rhcl/rhcl-operator-36.yaml")" = 2Gi ] && [ "$("$REAL_YQ" '.spec.config.resources.requests.memory' "$M36/rhcl/rhcl-operator-36.yaml")" = 512Mi ]; echo $?)"
+fi
+# MaaS subscription windows: the "d" unit is not accepted on 3.6 (use 24h)
+WIN_HITS=$(grep -rnE 'window: *"?[0-9]+d' "$ROOT_DIR/lib" "$ROOT_DIR/demo" "$ROOT_DIR/scripts" --include='*.yaml' --include='*.sh' --include='*.tmpl' 2>/dev/null)
+expect "no MaaS subscription window uses the 'd' unit" "$([ -z "$WIN_HITS" ]; echo $?)" "$WIN_HITS"
+
+################################################################################
+echo "== Kuadrant fail-open guard (ensure_kuadrant_not_fail_open) =="
+mkdir -p "$WORK/bin-kuad"
+cat > "$WORK/bin-kuad/oc" <<'STUBEOF'
+#!/bin/bash
+S="$STUB_STATE"
+printf '%s\n' "$*" >> "$STUB_LOG"
+case "$1 $2" in
+    "get subscription") echo '{"items":[{"spec":{"name":"rhcl-operator"},"metadata":{"namespace":"openshift-operators"}}]}'; exit 0 ;;
+    "get kuadrant")
+        case "$*" in
+            *jsonpath*) cat "$S/kuadrant-reason" 2>/dev/null; exit 0 ;;
+            *) cat "$S/kuadrant-list" 2>/dev/null; exit 0 ;;
+        esac ;;
+    "get gateway") printf 'True'; exit 0 ;;
+    "delete pod") echo ok > "$S/kuadrant-reason"; exit 0 ;;
+esac
+exit 0
+STUBEOF
+chmod +x "$WORK/bin-kuad/oc"
+KUAD_LIB="export PATH='$WORK/bin-kuad':\$PATH; ROOT_DIR='$ROOT_DIR'; print_step(){ :; }; print_info(){ :; }; print_success(){ :; }; print_warning(){ echo WARN: \$*; }; source '$ROOT_DIR/lib/functions/rhcl-install.sh'"
+reset_state; echo MissingDependency > "$WORK/state/kuadrant-reason"; echo "kuadrant-system   kuadrant   5m" > "$WORK/state/kuadrant-list"
+run /bin/bash -c "$KUAD_LIB; ensure_kuadrant_not_fail_open"
+expect "fail-open guard: MissingDependency -> exactly one delete pod with app=kuadrant selector in RHCL ns" "$([ "$RC" -eq 0 ] && [ "$(log_count 'delete pod')" = 1 ] && grep -q 'delete pod -n openshift-operators -l app=kuadrant,control-plane=controller-manager' "$STUB_LOG"; echo $?)" "rc=$RC $OUT $(cat "$STUB_LOG")"
+reset_state; echo "True" > "$WORK/state/kuadrant-reason"; echo "kuadrant-system   kuadrant   5m" > "$WORK/state/kuadrant-list"
+run /bin/bash -c "$KUAD_LIB; ensure_kuadrant_not_fail_open"
+expect "fail-open guard: healthy Kuadrant -> no pod deleted (idempotent)" "$([ "$RC" -eq 0 ] && [ "$(log_count 'delete pod')" = 0 ]; echo $?)" "rc=$RC $OUT"
+reset_state; echo "True" > "$WORK/state/kuadrant-reason"; printf 'kuadrant-system   kuadrant   5m\nother   kuadrant2   1m\n' > "$WORK/state/kuadrant-list"
+run /bin/bash -c "$KUAD_LIB; ensure_kuadrant_not_fail_open"
+expect "fail-open guard: >1 Kuadrant CR -> warns, never deletes" "$(printf '%s' "$OUT" | grep -q 'WARN: Found 2 Kuadrant' && [ "$(log_count 'delete')" = 0 ]; echo $?)" "rc=$RC $OUT"
+
+################################################################################
+echo "== RHOAI 3.6 upgrade preflight (read-only) =="
+mkdir -p "$WORK/bin-pf"
+cat > "$WORK/bin-pf/oc" <<'STUBEOF'
+#!/bin/bash
+S="$STUB_STATE"
+printf '%s\n' "$*" >> "$STUB_LOG"
+case "$1 $2" in
+    "get csv") cat "$S/pf-csv" 2>/dev/null; exit 0 ;;
+    "get datasciencecluster") cat "$S/pf-dsc.json" 2>/dev/null; exit 0 ;;
+    "get crd") cat "$S/pf-stored" 2>/dev/null; exit 0 ;;
+esac
+exit 0
+STUBEOF
+chmod +x "$WORK/bin-pf/oc"
+PF_RUN="export PATH='$WORK/bin-pf':\$PATH; ROOT_DIR='$ROOT_DIR'; source '$ROOT_DIR/lib/functions/rhoai-upgrade-preflight.sh'; preflight_rhoai_36_upgrade"
+pf_state() { # csv trainingoperator-state stored-versions
+    reset_state
+    printf '%s' "$1" > "$WORK/state/pf-csv"
+    printf '{"spec":{"components":{"dashboard":{"managementState":"Managed"},"trainingoperator":{"managementState":"%s"},"kserve":{"wva":{"managementState":"Removed"}},"feastoperator":{"managementState":"Managed"},"modelregistry":{"managementState":"Managed"}}}}' "$2" > "$WORK/state/pf-dsc.json"
+    printf '%s' "$3" > "$WORK/state/pf-stored"
+}
+pf_state 3.5.2 Removed '["v2"]'
+run /bin/bash -c "$PF_RUN"
+expect "preflight: 3.5.2 (< 3.5.3) -> exit 1" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'older than 3.5.3'; echo $?)" "rc=$RC $OUT"
+pf_state 3.5.6 Removed '["v2"]'
+run /bin/bash -c "$PF_RUN"
+expect "preflight: clean 3.5.6 -> exit 0, records dashboard/feast/modelregistry states" "$([ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'dashboard=Managed feastoperator=Managed modelregistry=Managed' && printf '%s' "$OUT" | grep -q 'RHAI-12854'; echo $?)" "rc=$RC $OUT"
+pf_state 3.5.6 Managed '["v2"]'
+run /bin/bash -c "$PF_RUN"
+expect "preflight: trainingoperator Managed -> exit 1" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'trainingoperator is Managed'; echo $?)" "rc=$RC"
+pf_state 3.5.6 Removed '["v1","v2"]'
+run /bin/bash -c "$PF_RUN"
+expect "preflight: v1 in storedVersions -> exit 1 with rhai-cli migrate command" "$([ "$RC" -eq 1 ] && printf '%s' "$OUT" | grep -q 'rhai-cli migrate run --migration dsc.storage-version.migrate'; echo $?)" "rc=$RC"
+run /bin/bash -c "$PF_RUN --json"
+expect "preflight --json: valid JSON with blockers=1" "$(printf '%s' "$OUT" | jq -e '.blockers == 1' >/dev/null 2>&1; echo $?)" "$OUT"
+expect "preflight: only oc get verbs used" "$(grep -E '^(scale|patch|apply|delete|create|annotate|label|set|approve)' "$STUB_LOG" >/dev/null; [ $? -ne 0 ]; echo $?)" "$(cat "$STUB_LOG")"
+expect "preflight lib has no mutating oc verbs" "$(grep -qE 'oc +(scale|patch|apply|delete|create|annotate|label)' "$ROOT_DIR/lib/functions/rhoai-upgrade-preflight.sh"; [ $? -ne 0 ]; echo $?)"
+
+################################################################################
+# MCPServer templates: v1beta1 storage schema on 3.6, unchanged v1alpha1 on 3.5
+################################################################################
+if [ -n "$REAL_YQ" ]; then
+    MCPD="$ROOT_DIR/lib/manifests/mcp"
+    mcp_render() { NAMESPACE=ns MCP_IMAGE=img MCP_NAME=nm MCP_PORT=8080 envsubst '${MCP_NAME} ${NAMESPACE} ${MCP_IMAGE} ${MCP_PORT}' < "$1"; }
+    for k in openshift custom; do
+        R36="$(mcp_render "$MCPD/mcpserver-$k-36.yaml.tmpl")"
+        expect "mcp $k-36: apiVersion v1beta1" "$([ "$(printf '%s' "$R36" | "$REAL_YQ" e '.apiVersion' -)" = "mcp.x-k8s.io/v1beta1" ]; echo $?)"
+        R35="$(mcp_render "$MCPD/mcpserver-$k-35.yaml.tmpl")"
+        expect "mcp $k-35: apiVersion v1alpha1" "$([ "$(printf '%s' "$R35" | "$REAL_YQ" e '.apiVersion' -)" = "mcp.x-k8s.io/v1alpha1" ]; echo $?)"
+    done
+    R36="$(mcp_render "$MCPD/mcpserver-openshift-36.yaml.tmpl")"
+    expect "mcp openshift-36: storage[0].path set" "$([ "$(printf '%s' "$R36" | "$REAL_YQ" e '.spec.config.storage[0].path' -)" = "/etc/mcp-config" ]; echo $?)"
+    expect "mcp openshift-36: storage[0].source.type == ConfigMap" "$([ "$(printf '%s' "$R36" | "$REAL_YQ" e '.spec.config.storage[0].source.type' -)" = "ConfigMap" ]; echo $?)"
+    expect "mcp openshift-36: no volumeSource/mountPath" "$(printf '%s' "$R36" | grep -qE 'volumeSource|mountPath'; [ $? -ne 0 ]; echo $?)"
+    R35="$(mcp_render "$MCPD/mcpserver-openshift-35.yaml.tmpl")"
+    expect "mcp openshift-35: volumeSource present (unchanged 3.5 shape)" "$([ "$(printf '%s' "$R35" | "$REAL_YQ" e '.spec.config.storage[0].volumeSource.configMap.name' -)" = "openshift-mcp-server-config" ]; echo $?)"
+    C36="$(mcp_render "$MCPD/mcpserver-custom-36.yaml.tmpl")"
+    expect "mcp custom-36: no volumeSource/mountPath" "$(printf '%s' "$C36" | grep -qE 'volumeSource|mountPath'; [ $? -ne 0 ]; echo $?)"
+else
+    skip "MCPServer template checks (need mikefarah yq)"
+fi
+expect "setup-mcp-servers.sh has no inline MCPServer heredocs" "$(grep -q 'kind: MCPServer' "$ROOT_DIR/scripts/setup-mcp-servers.sh"; [ $? -ne 0 ]; echo $?)"
 
 ################################################################################
 echo

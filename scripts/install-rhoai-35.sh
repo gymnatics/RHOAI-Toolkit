@@ -295,14 +295,14 @@ select_rhoai_channel() {
 ################################################################################
 
 # wait_for_api_server() now lives in lib/functions/rhcl-install.sh (shared with
-# install-rhoai-34.sh and scripts/setup-maas.sh).
+# legacy/scripts/install-rhoai-34.sh and scripts/setup-maas.sh).
 
 # Retry a command up to N times with API server recovery between attempts
 
 # install_servicemesh_operator(), approve_servicemesh_installplans(),
 # approve_rhcl_installplans(), setup_istio_for_kuadrant(), and
 # restart_kuadrant_operator() now live in lib/functions/rhcl-install.sh
-# (shared with install-rhoai-34.sh and scripts/setup-maas.sh's phase1_rhcl).
+# (shared with legacy/scripts/install-rhoai-34.sh and scripts/setup-maas.sh's phase1_rhcl).
 #
 # install_rhcl_operator(), setup_maas_database(), and configure_maas_tls()
 # have been removed: this installer now delegates RHCL + Kuadrant + Istio +

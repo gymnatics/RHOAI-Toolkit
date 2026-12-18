@@ -1,0 +1,126 @@
+# DataScienceCluster for RHOAI 3.6
+# This configuration enables all major components for a full RHOAI 3.6 installation
+# Requires: NFD, GPU Operator, Kueue, cert-manager, RHCL v1.5.1+ (for MaaS), LWS (for llm-d)
+# Optional: JobSet operator (required if trainer.managementState: Managed)
+#
+# API version: datasciencecluster.opendatahub.io/v3 (storage version in 3.6).
+# v2 is still served but deprecated (conversion webhook v2 <-> v3); v1 is not served.
+# Wait for the DSC CRD to serve v3 before applying this file (the installer does).
+#
+# Changes from the 3.5 manifest (v2 -> v3):
+#   - dashboard.managementState            -> dashboard.standard.managementState
+#     (a flat dashboard.managementState at v3 is ignored and turns the dashboard OFF)
+#   - dashboard.maasConsumerPortal         -> dashboard.maasPortal
+#   - modelregistry{registriesNamespace}   -> aiHub{instancesNamespace}
+#     (default rhoai-model-registries; immutable while aiHub is Managed)
+#   - feastoperator                        -> data.featureStore (+ new data.dataRegistry);
+#     "data" has no managementState of its own
+#   - kserve.modelsAsService               -> aigateway.modelsAsAService
+#   - REMOVED: trainingoperator, llamastackoperator, kserve.wva, kserve.modelsAsService,
+#     modelregistry, feastoperator
+#   - kserve.defaultDeploymentMode is not in the v3 (or v2) schema -> dropped
+#   - New: kserve.modelExpress (Removed), data.dataRegistry (Removed), dashboard.maasPortal
+#   - Status conditions renamed: AIHubReady, DataReady, MaaSPortalAvailable
+#   - mcplifecycleoperator is GA and on by default for new installs; this manifest keeps it
+#     Removed and install-rhoai-36.sh flips it to Managed on OCP >= 4.22 (as in 3.5)
+#   - databaseservice is intentionally NOT set (location unverified on a live cluster)
+#
+# Jira: RHAI-12854 (OLM 3.5 -> 3.6 upgrade can drop dashboard/feast/modelregistry states),
+#       RHAI-59434 (AIHub CatalogStartupFailed in restricted networks)
+#
+# Reference: https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/3.6
+apiVersion: datasciencecluster.opendatahub.io/v3
+kind: DataScienceCluster
+metadata:
+  name: default-dsc
+  labels:
+    app.kubernetes.io/name: datasciencecluster
+spec:
+  components:
+    # Dashboard - OpenShift AI web interface (v3: state lives under "standard")
+    # NOTE: keep "standard" before "maasPortal" (toolkit-ops parser reads the first state)
+    dashboard:
+      standard:
+        managementState: Managed
+      maasPortal:
+        managementState: Removed
+
+    # Workbenches - Jupyter notebooks and IDEs
+    workbenches:
+      managementState: Managed
+      workbenchNamespace: rhods-notebooks
+
+    # AI Pipelines - ML workflow automation (required for AutoML/AutoRAG)
+    aipipelines:
+      managementState: Managed
+      argoWorkflowsControllers:
+        managementState: Managed
+
+    # KServe - Model serving platform (required for vLLM, llm-d)
+    kserve:
+      managementState: Managed
+      # Headed config (required for Guardrails + TrustyAI)
+      rawDeploymentServiceConfig: Headed
+      # NVIDIA NIM support
+      nim:
+        managementState: Managed
+      # Model Express (new in 3.6, default Removed)
+      modelExpress:
+        managementState: Removed
+
+    # AI Gateway - MaaS and Batch Gateway
+    # Note the spelling: "modelsAsAService".
+    # Requires: RHCL operator (1.5.1+, exactly one Kuadrant CR), Gateway API
+    aigateway:
+      managementState: Managed
+      modelsAsAService:
+        managementState: Managed
+
+    # Kueue - Workload scheduling
+    # Managed is rejected by the webhook; use Unmanaged with Red Hat Build of Kueue Operator
+    kueue:
+      defaultClusterQueueName: default
+      defaultLocalQueueName: default
+      managementState: Unmanaged
+
+    # Ray - Distributed computing framework
+    ray:
+      managementState: Managed
+
+    # Trainer - Kubeflow Trainer v2 (GA)
+    # IMPORTANT: Requires JobSet operator to be installed first!
+    # Set to Removed if JobSet is not installed
+    trainer:
+      managementState: Removed
+
+    # AI Hub - Model Registry and Model Catalog (replaces modelregistry)
+    # instancesNamespace is immutable while Managed.
+    aiHub:
+      managementState: Managed
+      instancesNamespace: rhoai-model-registries
+
+    # TrustyAI - Model explainability, fairness, NeMo Guardrails, and EvalHub
+    # FMS Guardrails Orchestrator is removed in 3.6 (use NeMo Guardrails)
+    trustyai:
+      managementState: Managed
+
+    # Data - Feature Store (Feast) and Data Registry (replaces feastoperator)
+    data:
+      featureStore:
+        managementState: Managed
+      dataRegistry:
+        managementState: Removed
+
+    # OGX Operator - GenAI orchestration, RAG, agentic workflows
+    ogx:
+      managementState: Managed
+
+    # MLflow Operator - Experiment tracking, model versioning
+    mlflowoperator:
+      managementState: Managed
+
+    # MCP Lifecycle Operator - runtime infrastructure for MCP servers
+    # Requires OpenShift 4.22+. install-rhoai-36.sh (install_mcp_lifecycle_operator)
+    # switches it to Managed on OCP >= 4.22.
+    mcplifecycleoperator:
+      managementState: Removed

@@ -2,7 +2,7 @@
 ################################################################################
 # Shared Install Functions -- Common to RHOAI 3.4 and 3.5 Installers
 ################################################################################
-# Extracted from install-rhoai-34.sh / install-rhoai-35.sh: these 29 functions
+# Extracted from legacy/scripts/install-rhoai-34.sh / install-rhoai-35.sh: these 29 functions
 # were verified byte-for-byte identical between the two installers (Sep 2026
 # unification pass). Covers logging helpers, operator wait/retry helpers,
 # prerequisite operator installs (NFD/GPU/Kueue/cert-manager/LWS), node
@@ -11,7 +11,7 @@
 # Grafana + native Observe dashboards, MCP catalog prerequisites, and demo
 # user provisioning.
 #
-# Sourced by install-rhoai-34.sh and install-rhoai-35.sh. Not version-specific
+# Sourced by legacy/scripts/install-rhoai-34.sh and install-rhoai-35.sh. Not version-specific
 # -- if a function here ever needs to diverge between versions, move it back
 # out into the version-specific script rather than adding branching here.
 ################################################################################
@@ -300,8 +300,11 @@ scale_cluster_nodes() {
         print_step "Creating GPU machineset..."
         if [ -f "$ROOT_DIR/scripts/create-gpu-machineset.sh" ]; then
             local az=$(oc get machineset "$worker_ms" -n openshift-machine-api -o jsonpath='{.spec.template.spec.providerSpec.value.placement.availabilityZone}' 2>/dev/null)
-            "$ROOT_DIR/scripts/create-gpu-machineset.sh" --instance-type g6e.xlarge --az "$az" --replicas 1 --apply
-            print_success "GPU machineset created and scaled to 1 replica"
+            # Root volume: modelcar images are large (gpt-oss-20b is ~41 GB) and a 100 GB disk copied from
+            # the worker MachineSet hits ephemeral-storage eviction. Override with GPU_VOLUME_SIZE.
+            "$ROOT_DIR/scripts/create-gpu-machineset.sh" --instance-type g6e.xlarge --az "$az" --replicas 1 \
+                --volume-size "${GPU_VOLUME_SIZE:-250}" --apply
+            print_success "GPU machineset created (root volume ${GPU_VOLUME_SIZE:-250} GB) and scaled to 1 replica"
         else
             print_warning "GPU machineset script not found, skipping GPU node creation"
         fi

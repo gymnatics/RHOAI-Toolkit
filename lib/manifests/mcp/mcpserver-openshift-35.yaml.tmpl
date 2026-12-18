@@ -1,0 +1,31 @@
+# OpenShift MCP server for RHOAI 3.5 (MCPServer v1alpha1).
+# Why: kept unchanged for 3.5; 3.6 changed the storage schema (see mcpserver-openshift-36.yaml.tmpl).
+# Render: envsubst '${NAMESPACE} ${MCP_IMAGE}'
+apiVersion: mcp.x-k8s.io/v1alpha1
+kind: MCPServer
+metadata:
+  name: oc-mcp-server
+  namespace: ${NAMESPACE}
+  labels:
+    opendatahub.io/dashboard: "true"
+spec:
+  source:
+    type: ContainerImage
+    containerImage:
+      ref: ${MCP_IMAGE}
+  config:
+    port: 8080
+    path: /mcp
+    arguments:
+      - "--config"
+      - "/etc/mcp-config/config.toml"
+      - "--port"
+      - "8080"
+      - "--toolsets"
+      - "core,config,openshift,observability/metrics"
+    storage:
+      - name: config
+        mountPath: /etc/mcp-config
+        volumeSource:
+          configMap:
+            name: openshift-mcp-server-config

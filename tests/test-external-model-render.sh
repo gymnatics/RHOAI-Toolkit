@@ -116,6 +116,7 @@ case "$*" in
         [ -n "$STUB_OTHERS" ] && echo "other-model openrouter-ai"; exit 0 ;;
     *"externalmodels.inference.opendatahub.io deepseek-v4-flash"*externalProviderRefs*) printf 'openrouter-ai'; exit 0 ;;
     *"externalproviders.inference.opendatahub.io openrouter-ai"*secretRef*) printf 'openrouter-ai-api-key'; exit 0 ;;
+    "get csv -n redhat-ods-operator"*) printf '%s' "$STUB_CSV"; exit 0 ;;
     *maasmodelref*jsonpath*) printf 'Ready'; exit 0 ;;
     *ingresses.config*) printf 'apps.test.example.com'; exit 0 ;;
     *) exit 0 ;;
@@ -195,6 +196,23 @@ for p in openai gemini bedrock; do
             fail "parity $p on $ver" "(static vs rendered diff follows)"; cat "$WORK/diff.txt"
         fi
     done
+done
+
+echo "== RHOAI 3.6 gates =="
+OUT=$("$S" --dry-run --rhoai-version 3.6 --yes --name gpt-x --provider-type openai --endpoint https://api.openai.com --path /v1/chat/completions --target-model gpt-x 2>/dev/null </dev/null); RC=$?
+KINDS=$(printf '%s\n' "$OUT" | yq ea -N '.kind' 2>/dev/null | tr '\n' ' ')
+expect "3.6 openai dry-run renders ExternalProvider..MaaSAuthPolicy" "$([ "$RC" -eq 0 ] && [ "$KINDS" = "ExternalProvider ExternalModel MaaSModelRef MaaSSubscription MaaSAuthPolicy " ]; echo $?)" "rc=$RC kinds=$KINDS"
+OUT=$("$S" --dry-run --rhoai-version 3.6 --yes --name b1 --provider-type bedrock --endpoint bedrock-runtime.us-east-1.amazonaws.com --path /model/x/invoke --target-model x --auth-type sigv4 --secret-name my-aws 2>&1 </dev/null); RC=$?
+expect "3.6 (patch level unknown) sigv4: warns, not blocked" "$([ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'RHAI-153741'; echo $?)" "rc=$RC $OUT"
+for v in 3.6.0 3.6.1; do
+    OUT=$(STUB_CSV=$v PATH="$WORK/bin:$PATH" "$S" --dry-run --yes --name b1 --provider-type bedrock --endpoint bedrock-runtime.us-east-1.amazonaws.com --path /model/x/invoke --target-model x --auth-type oauth2 --secret-name my-aws 2>&1 </dev/null); RC=$?
+    if [ "$v" = 3.6.0 ]; then
+        expect "3.6.0 detected: oauth2 blocked without --force (RHAI-153741)" "$([ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'RHAI-153741'; echo $?)" "rc=$RC $OUT"
+        OUT=$(STUB_CSV=$v PATH="$WORK/bin:$PATH" "$S" --dry-run --force --yes --name b1 --provider-type bedrock --endpoint bedrock-runtime.us-east-1.amazonaws.com --path /model/x/invoke --target-model x --auth-type oauth2 --secret-name my-aws 2>&1 </dev/null); RC=$?
+        expect "3.6.0 detected: oauth2 allowed with --force" "$RC" "rc=$RC $OUT"
+    else
+        expect "3.6.1 detected: oauth2 not blocked" "$RC" "rc=$RC $OUT"
+    fi
 done
 
 echo ""

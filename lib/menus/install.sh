@@ -54,8 +54,12 @@ install_rhoai_menu() {
         if [ "$ch" = "$default_channel" ]; then
             label=" ${GREEN}[default]${NC}"
         fi
-        if [[ "$ver" == 3.3* || "$ch" == *3.3* ]]; then
-            label="$label ${YELLOW}[legacy/deprecated]${NC}"
+        if [[ "$ch" == *3.6* || "$ch" == "stable-3.x" ]]; then
+            label="$label ${GREEN}[Recommended]${NC}"
+        elif [[ "$ch" == *3.5* ]]; then
+            label="$label ${CYAN}[EUS]${NC}"
+        elif [[ "$ver" == 3.4* || "$ch" == *3.4* || "$ver" == 3.3* || "$ch" == *3.3* ]]; then
+            label="$label ${YELLOW}[EOL, unsupported]${NC}"
         fi
         printf "  ${YELLOW}%d)${NC} %-16s — v%s%b\n" "$i" "$ch" "$ver" "$label"
         i=$((i + 1))
@@ -83,8 +87,16 @@ install_rhoai_menu() {
     echo ""
 
     case "$selected_channel" in
-        *3.5*|fast-3.x|stable-3.x)
-            echo -e "${CYAN}Launching RHOAI 3.5 installer (channel: $selected_channel)...${NC}"
+        *3.6*|stable-3.x)
+            echo -e "${CYAN}Launching RHOAI 3.6 installer (channel: $selected_channel)...${NC}"
+            echo ""
+            read -p "Proceed? (Y/n): " confirm
+            if [[ ! "$confirm" =~ ^[Nn]$ ]]; then
+                "$SCRIPT_DIR/scripts/install-rhoai-36.sh" --channel "$selected_channel"
+            fi
+            ;;
+        *3.5*|fast-3.x)
+            echo -e "${CYAN}Launching RHOAI 3.5 installer (EUS) (channel: $selected_channel)...${NC}"
             echo ""
             read -p "Proceed? (Y/n): " confirm
             if [[ ! "$confirm" =~ ^[Nn]$ ]]; then
@@ -92,22 +104,13 @@ install_rhoai_menu() {
             fi
             ;;
         *3.4*)
-            echo -e "${CYAN}Launching RHOAI 3.4 installer (channel: $selected_channel)...${NC}"
-            echo ""
-            read -p "Proceed? (Y/n): " confirm
-            if [[ ! "$confirm" =~ ^[Nn]$ ]]; then
-                "$SCRIPT_DIR/scripts/install-rhoai-34.sh" --channel "$selected_channel"
-            fi
+            echo -e "${YELLOW}⚠ RHOAI 3.4 reached end of life on 2026-11-16 and is no longer supported by the toolkit.${NC}"
+            echo -e "${YELLOW}  Use RHOAI 3.6 (scripts/install-rhoai-36.sh) or 3.5 EUS (scripts/install-rhoai-35.sh).${NC}"
+            echo -e "${YELLOW}  The unsupported legacy installer remains at legacy/scripts/install-rhoai-34.sh (see legacy/README.md).${NC}"
             ;;
         *3.3*)
-            echo -e "${YELLOW}⚠ RHOAI 3.3 is legacy/deprecated in this toolkit -- kept for existing 3.3${NC}"
-            echo -e "${YELLOW}  clusters only, not receiving new features. Prefer 3.4 or 3.5 for new installs.${NC}"
-            echo -e "${CYAN}Launching RHOAI 3.3 installer (channel: $selected_channel)...${NC}"
-            echo ""
-            read -p "Proceed with legacy 3.3 install anyway? (y/N): " confirm
-            if [[ "$confirm" =~ ^[Yy]$ ]]; then
-                "$SCRIPT_DIR/scripts/install-rhoai-33.sh" --channel "$selected_channel"
-            fi
+            echo -e "${YELLOW}⚠ RHOAI 3.3 is EOL (2026-10-05) and no longer supported by the toolkit.${NC}"
+            echo -e "${YELLOW}  Use RHOAI 3.6 (scripts/install-rhoai-36.sh) or 3.5 EUS (scripts/install-rhoai-35.sh).${NC}"
             ;;
         stable-2.*|stable)
             local version="${selected_channel#stable-}"

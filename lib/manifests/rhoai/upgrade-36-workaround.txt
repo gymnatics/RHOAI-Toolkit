@@ -1,0 +1,11 @@
+RHAI-12854 workaround (run manually; the toolkit never executes these):
+  1. Record the current DSC component states (this preflight prints them).
+  2. Scale the RHOAI operator down before approving the 3.6 InstallPlan:
+       oc scale deployment rhods-operator -n redhat-ods-operator --replicas=0
+  3. Approve the pending 3.6 InstallPlan:
+       oc get installplan -n redhat-ods-operator
+       oc patch installplan <name> -n redhat-ods-operator --type merge -p '{"spec":{"approved":true}}'
+  4. Wait for the new 3.6 CSV to reach Succeeded, then scale the operator back:
+       oc scale deployment rhods-operator -n redhat-ods-operator --replicas=1
+  5. Restore the recorded dashboard / feast / model registry states
+     (3.6 paths: dashboard.standard, data.featureStore, aiHub).

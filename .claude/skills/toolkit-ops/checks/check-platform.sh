@@ -17,6 +17,9 @@ ops_parse_common_flags "$@"
 ops_section "Platform checks (operators, DSC, dashboard, hardware profiles)"
 ops_require_cluster || { ops_summary; exit 1; }
 
+# Installer hint target for the detected RHOAI minor (3.6 -> install-rhoai-36.sh; 3.5 EUS -> install-rhoai-35.sh)
+case "$RHOAI_MM" in 3.6) OPS_INSTALL_SCRIPT="install-rhoai-36.sh" ;; *) OPS_INSTALL_SCRIPT="install-rhoai-35.sh" ;; esac
+
 # --- operators ---------------------------------------------------------------
 # package|purpose|required-for (required = core toolkit install for 3.4/3.5)
 EXPECTED_OPERATORS="rhods-operator|RHOAI operator|required
@@ -36,7 +39,7 @@ while IFS='|' read -r pkg purpose need; do
     sub="$(echo "$subs_json" | jq -c --arg p "$pkg" '[.items[] | select(.spec.name==$p)][0] // empty')"
     if [ -z "$sub" ]; then
         case "$need" in
-            required) record operators "$pkg" FAIL "$purpose not subscribed" "scripts/install-rhoai-35.sh installs it (lib/functions/operators.sh)" ;;
+            required) record operators "$pkg" FAIL "$purpose not subscribed" "scripts/$OPS_INSTALL_SCRIPT installs it (lib/functions/operators.sh)" ;;
             maas|gpu) record operators "$pkg" WARN "$purpose not subscribed (needed for $need)" ;;
             *)        record operators "$pkg" SKIP "$purpose not installed (optional)" ;;
         esac
@@ -55,7 +58,7 @@ while IFS='|' read -r pkg purpose need; do
     # Channel rules
     if [ "$pkg" = "rhods-operator" ] && [ "$channel" = "fast-3.x" ]; then
         record operators rhods-channel FAIL "RHOAI subscribed to fast-3.x, which is frozen at 3.3.1" \
-            "Use stable-3.5 / eus-3.5 (TRK in docs/COMPATIBILITY-TRACKER.md: install-rhoai-3{4,5}.sh fast-3.x fallback)"
+            "Use stable-3.6 (or stable-3.5 / eus-3.5 for EUS); stable-3.x tracks the latest 3.x (TRK in docs/COMPATIBILITY-TRACKER.md: fast-3.x fallback)"
     fi
     if [ "$pkg" = "rhcl-operator" ]; then
         v="$(echo "$installed" | sed -E 's/.*\.v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
@@ -72,6 +75,14 @@ while IFS='|' read -r pkg purpose need; do
             fi
         fi
     fi
+    if [ "$pkg" = "rhcl-operator" ] && [ "$RHOAI_MM" = "3.6" ]; then
+        v36="$(echo "$installed" | sed -E 's/.*\.v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+        if [[ "$v36" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && ver_ge "$v36" "1.5.1"; then
+            record operators rhcl-version-36 PASS "RHCL $v36 meets the RHOAI 3.6 requirement (>= 1.5.1)"
+        elif [[ "$v36" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            record operators rhcl-version-36 WARN "RHCL $v36 with RHOAI 3.6: RHCL >= 1.5.1 is expected (lib/manifests/rhcl/rhcl-operator-36.yaml; one Kuadrant CR, 2Gi memory)" "Switch the rhcl-operator subscription to channel stable-1.5 (plain stable resolves to 1.4.x)"
+        fi
+    fi
     if [ "$pkg" = "kueue-operator" ] && [ "$channel" != "stable-v1.3" ]; then
         record operators kueue-channel WARN "Kueue channel $channel: Trainer v2 only works with Kueue 1.3 (RHOAIENG-87625)"
     fi
@@ -85,15 +96,15 @@ else
 fi
 
 if [ -z "$RHOAI_CSV_VERSION" ]; then
-    record platform rhoai-installed FAIL "RHOAI operator CSV not found in redhat-ods-operator" "Run scripts/install-rhoai-35.sh"
+    record platform rhoai-installed FAIL "RHOAI operator CSV not found in redhat-ods-operator" "Run scripts/$OPS_INSTALL_SCRIPT"
     ops_summary; exit 1
 fi
 record platform rhoai-version INFO "RHOAI $RHOAI_CSV_VERSION on OpenShift $OCP_VERSION"
 case "$RHOAI_MM" in
-    3.5) : ;;
-    3.4) record platform rhoai-lifecycle WARN "RHOAI 3.4 full support ends 2026-11-16" "Plan upgrade to 3.5 (EUS)";;
-    3.3) record platform rhoai-lifecycle FAIL "RHOAI 3.3 is end of life (2026-10-05)" "Upgrade to 3.5";;
-    3.6) record platform rhoai-lifecycle WARN "RHOAI 3.6 detected: toolkit has no 3.6 support yet (DSC v3, removed components)" "See TOOLKIT-CONTEXT 3.6 EA preview; /rhoai-version-bump 3.6";;
+    3.6) record platform rhoai-lifecycle PASS "RHOAI 3.6 is the current release (toolkit: scripts/install-rhoai-36.sh)";;
+    3.5) record platform rhoai-lifecycle PASS "RHOAI 3.5 is an EUS release: full support to 2027-03-29, EUS to 2028-02-28";;
+    3.4) record platform rhoai-lifecycle FAIL "RHOAI 3.4 is end of life (2026-11-16); the installer moved to legacy/scripts/install-rhoai-34.sh" "Upgrade to 3.5 (EUS) or 3.6";;
+    3.3) record platform rhoai-lifecycle FAIL "RHOAI 3.3 is end of life (2026-10-05) and was removed from the toolkit" "Upgrade to 3.5 (EUS) or 3.6";;
 esac
 
 # --- DSCI / DSC ----------------------------------------------------------------
@@ -103,7 +114,7 @@ else record platform dsci FAIL "DSCInitialization phase=${dsci_phase:-missing}" 
 
 dsc_json="$(k get datasciencecluster -o json | jq '.items[0] // empty')"
 if [ -z "$dsc_json" ]; then
-    record platform dsc FAIL "No DataScienceCluster" "install-rhoai-35.sh creates it from lib/manifests/rhoai/datasciencecluster-v3-35.yaml"
+    record platform dsc FAIL "No DataScienceCluster" "$OPS_INSTALL_SCRIPT creates it from the lib/manifests/rhoai/datasciencecluster-v3-3X.yaml for this version"
     ops_summary; exit 1
 fi
 dsc_name="$(echo "$dsc_json" | jq -r .metadata.name)"
@@ -133,6 +144,12 @@ else
     fi
     record platform dsc-phase FAIL "DSC $dsc_name phase=${dsc_phase:-?} $msg" "$hint"
 fi
+if ver_ge "$RHOAI_MM" "3.6"; then
+    stored_v="$(k get crd datascienceclusters.datasciencecluster.opendatahub.io -o json | jq -r '(.status.storedVersions // []) | join(",")')"
+    case ",$stored_v," in
+        *,v1,*) record platform dsc-stored-versions INFO "DSC CRD storedVersions includes v1 ($stored_v): storage migration pending" "rhai-cli migrate run --migration dsc.storage-version.migrate (image registry.redhat.io/rhoai/rhai-cli-rhel9:v3.6)" ;;
+    esac
+fi
 [ -n "$reconcile" ] && { [ "$reconcile" = "True" ] && record platform dsc-reconcile PASS "ReconcileComplete=True" || record platform dsc-reconcile WARN "ReconcileComplete=$reconcile"; }
 gate="$(echo "$dsc_json" | jq -r '[.status.conditions[]? | select(.type=="ProvisioningProgress" and .reason=="AdminAckRequired")] | length')"
 if [ "${gate:-0}" -gt 0 ]; then
@@ -143,20 +160,28 @@ fi
 
 # Expected component states from the toolkit manifest for this version
 case "$RHOAI_MM" in
+    3.6) dsc_manifest="lib/manifests/rhoai/datasciencecluster-v3-36.yaml" ;;
     3.5) dsc_manifest="lib/manifests/rhoai/datasciencecluster-v3-35.yaml" ;;
     3.4) dsc_manifest="lib/manifests/rhoai/datasciencecluster-v3-34.yaml" ;;
     *)   dsc_manifest="" ;;
 esac
 expected=""
 if [ -n "$dsc_manifest" ] && [ -f "$OPS_ROOT_DIR/$dsc_manifest" ]; then
-    expected="$(awk '/^  components:/{c=1;next} c&&/^  [a-z]/{c=0} c&&/^    [a-z][a-zA-Z]*:$/{comp=$1; sub(":","",comp)} c&&/^      managementState:/{print comp"="$2}' "$OPS_ROOT_DIR/$dsc_manifest")"
+    # First managementState at any depth per component: v3 nests it (dashboard.standard, data.featureStore)
+    expected="$(awk '/^  components:/{c=1;next} c&&/^  [a-z]/{c=0} c&&/^    [a-z][a-zA-Z]*:$/{comp=$1; sub(":","",comp); seen=0} c&&/^ +managementState:/&&!seen{print comp"="$2; seen=1}' "$OPS_ROOT_DIR/$dsc_manifest")"
 fi
 conds="$(echo "$dsc_json" | jq -c '[.status.conditions[]? | {t:(.type|ascii_downcase), s:.status, m:(.message // "")}]')"
 for comp in $(echo "$dsc_json" | jq -r '.spec.components | keys[]'); do
-    live="$(echo "$dsc_json" | jq -r --arg c "$comp" '.spec.components[$c].managementState // "unset"')"
+    live="$(echo "$dsc_json" | jq -r --arg c "$comp" '.spec.components[$c] | .managementState // .standard.managementState // .featureStore.managementState // "unset"')"
     want="$(echo "$expected" | awk -F= -v c="$comp" '$1==c{print $2}')"
     installed="$(echo "$dsc_json" | jq -r --arg c "$comp" '.status.installedComponents[$c] // empty')"
     cond="$(echo "$conds" | jq -r --arg c "${comp}ready" '[.[] | select(.t==$c)][0] | if . then "\(.s)|\(.m)" else empty end')"
+    # The 3.5/3.6 installers flip mcplifecycleoperator Removed -> Managed on OCP >= 4.22 on purpose
+    # (install_mcp_lifecycle_operator); the OCP-window rule below still FAILs it on older OCP.
+    if [ "$comp" = "mcplifecycleoperator" ] && [ "$want" = "Removed" ] && [ "$live" = "Managed" ] \
+        && ver_ge "${OCP_MINOR:-0}" "4.22"; then
+        want=""
+    fi
     if [ -n "$want" ] && [ "$want" != "$live" ]; then
         record dsc "$comp" WARN "managementState=$live but toolkit manifest ($dsc_manifest) says $want" "Drift from source of truth: re-apply manifest or document why"
     fi
@@ -219,25 +244,49 @@ if [ -z "$dcfg" ]; then
 else
     flags="$(echo "$dcfg" | jq -c '.spec.dashboardConfig // {}')"
     # DP per 3.5 release notes ch.4 (TRK-001: toolkit enables these under a TP label)
-    for f in agentsCatalog agentConfigManagement agentOpsDeploy; do
+    dp_flags="agentsCatalog agentConfigManagement agentOpsDeploy"
+    # externalVectorStores moved TP -> DP in 3.6; dataConnectHub ("Connections") is labelled Dev Preview in the 3.6 UI
+    ver_ge "$RHOAI_MM" "3.6" && dp_flags="$dp_flags externalVectorStores dataConnectHub"
+    for f in $dp_flags; do
         [ "$(echo "$flags" | jq -r --arg f "$f" '.[$f] // false')" = "true" ] && \
             record dashboard "flag-$f" WARN "$f=true is a Developer Preview feature (unsupported)" "Label as DP to users; TRK-001 in docs/COMPATIBILITY-TRACKER.md"
     done
-    if [ "$RHOAI_MM" = "3.5" ] && [ "$(echo "$flags" | jq -r 'has("maasAuthPolicies")')" = "true" ]; then
-        record dashboard flag-maasAuthPolicies FAIL "maasAuthPolicies set on 3.5 (removed; CEL webhook rejects updates)" "Remove the field"
+    if ver_ge "$RHOAI_MM" "3.5" && [ "$(echo "$flags" | jq -r 'has("maasAuthPolicies")')" = "true" ]; then
+        record dashboard flag-maasAuthPolicies FAIL "maasAuthPolicies set on $RHOAI_MM (removed in 3.5; CEL webhook rejects updates)" "Remove the field"
+    fi
+    if ver_ge "$RHOAI_MM" "3.6"; then
+        [ "$(echo "$flags" | jq -r '.externalModels // false')" = "true" ] && \
+            record dashboard flag-externalModels FAIL "externalModels=true on $RHOAI_MM: the flag is frozen and RHAI-151180 rejects patches that set it" "Remove the field (external models are managed via CLI/API on 3.6)"
+        [ "$(echo "$flags" | jq -r 'has("connectionTest")')" = "true" ] && \
+            record dashboard flag-connectionTest FAIL "connectionTest present on $RHOAI_MM (removed from the OdhDashboardConfig CRD)" "Remove the field"
     fi
     [ "$(echo "$flags" | jq -r 'has("mlflow")')" = "true" ] && record dashboard flag-mlflow INFO "mlflow flag is deprecated since 3.4 (MLflow follows DSC mlflowoperator)"
-    # Toolkit-expected flags (lib/manifests/rhoai/odh-dashboard-config-patch.yaml)
+    # Toolkit-expected flags. 3.5: odh-dashboard-config-patch.yaml. 3.6: odh-dashboard-config-36-base.yaml,
+    # plus -36-tp.yaml when TP features were enabled (any TP-file flag is true live).
+    dash_files="odh-dashboard-config-patch.yaml"
+    if ver_ge "$RHOAI_MM" "3.6"; then
+        dash_files="odh-dashboard-config-36-base.yaml"
+        tp_file="$OPS_ROOT_DIR/lib/manifests/rhoai/odh-dashboard-config-36-tp.yaml"
+        if [ -f "$tp_file" ]; then
+            tp_on=false
+            while read -r tkey _tval; do
+                [ "$(echo "$flags" | jq -r --arg f "$tkey" '.[$f] // false')" = "true" ] && { tp_on=true; break; }
+            done < <(awk '/^  dashboardConfig:/{c=1;next} c&&/^    [a-zA-Z]+: (true|false)$/{gsub(":","",$1); print $1, $2}' "$tp_file")
+            [ "$tp_on" = true ] && dash_files="$dash_files odh-dashboard-config-36-tp.yaml"
+        fi
+    fi
     missing=""
-    while read -r key val; do
-        if ! ver_ge "$RHOAI_MM" "3.5" && [[ " agentsCatalog agentOps agentConfigManagement gpuaas " == *" $key "* ]]; then continue; fi
-        live="$(echo "$flags" | jq -r --arg f "$key" 'if has($f) then .[$f]|tostring else "unset" end')"
-        [ "$live" != "$val" ] && missing+="$key=$live(want $val) "
-    done < <(awk '/^  dashboardConfig:/{c=1;next} c&&/^    [a-zA-Z]+: (true|false)$/{gsub(":","",$1); print $1, $2}' "$OPS_ROOT_DIR/lib/manifests/rhoai/odh-dashboard-config-patch.yaml")
+    for dash_file in $dash_files; do
+        while read -r key val; do
+            if ! ver_ge "$RHOAI_MM" "3.5" && [[ " agentsCatalog agentOps agentConfigManagement gpuaas " == *" $key "* ]]; then continue; fi
+            live="$(echo "$flags" | jq -r --arg f "$key" 'if has($f) then .[$f]|tostring else "unset" end')"
+            [ "$live" != "$val" ] && missing+="$key=$live(want $val) "
+        done < <(awk '/^  dashboardConfig:/{c=1;next} c&&/^    [a-zA-Z]+: (true|false)$/{gsub(":","",$1); print $1, $2}' "$OPS_ROOT_DIR/lib/manifests/rhoai/$dash_file")
+    done
     if [ -n "$missing" ]; then
         record dashboard flags WARN "Differs from toolkit patch: $missing" "scripts/enable-dashboard-features.sh (or flags intentionally changed)"
     else
-        record dashboard flags PASS "Dashboard flags match lib/manifests/rhoai/odh-dashboard-config-patch.yaml"
+        record dashboard flags PASS "Dashboard flags match lib/manifests/rhoai/{$(echo $dash_files | tr ' ' ',')}"
     fi
 fi
 dash_url="$(get_dashboard_url 2>/dev/null | tail -1)"

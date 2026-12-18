@@ -59,7 +59,7 @@ All check scripts accept `--json`, `--quiet`, `--timeout N`. Results accumulate 
 
 | Script | Covers |
 |---|---|
-| `check-infra.sh` | tools, reachability, identity/IdP/cluster-admin, OCP version window (+ llm-d 4.20, MCP LCO 4.22), ClusterVersion/ClusterOperators, CSRs, node capacity, GPU allocatable/taints/MachineSets, `gpu-dcgm-metrics` (dcgm-exporter >= 4.9.0 renamed metrics vs RHOAI <= 3.5: WARN, run `scripts/fix-dcgm-exporter-metrics.sh`; INFO on RHOAI >= 3.6; WARN if pinned but GPU Operator is not 26.7.x), DRA nodes (`gpu-dra`: ResourceSlice per `rhoai-toolkit.io/gpu-stack=dra` node; FAIL if ClusterPolicy and GPUCluster coexist), default StorageClass, no ODH, no OSSM2, UWM |
+| `check-infra.sh` | tools, reachability, identity/IdP/cluster-admin, OCP version window (+ llm-d 4.20, MCP LCO 4.22), ClusterVersion/ClusterOperators, CSRs, node capacity, GPU allocatable/taints/MachineSets, `gpu-dcgm-metrics` (dcgm-exporter >= 4.9.0 renamed metrics: WARN on RHOAI 3.5 and 3.6 (RHAI-139289 is not fixed in 3.6.0), run `scripts/fix-dcgm-exporter-metrics.sh`; INFO only once `DCGM_FIXED_IN` names a fixed release; WARN if pinned but GPU Operator is not 26.7.x), DRA nodes (`gpu-dra`: ResourceSlice per `rhoai-toolkit.io/gpu-stack=dra` node; FAIL if ClusterPolicy and GPUCluster coexist), default StorageClass, no ODH, no OSSM2, UWM |
 | `check-platform.sh` | operator Subscriptions/CSVs/channels (fast-3.x, RHCL 1.4.x, Kueue 1.3), InstallPlans, lifecycle, DSCI, DSC phase/ReconcileComplete/upgrade gates, every component vs `datasciencecluster-v3-3X.yaml`, MCP LCO vs OCP, Kueue/JobSet rules, unhealthy pods, dashboard flags (DP warnings, removed flags, drift vs patch manifest), dashboard URL, Gateways, HardwareProfiles (GPU toleration, Kueue namespaces), S3 backends |
 | `check-serving.sh [-n ns] [--probe]` | InferenceService / LLMInferenceService Ready, pods, hardware-profile annotations, `/v1/models` via API service proxy |
 | `check-maas.sh [--no-diagnose]` | DSC field + conditions, CRDs, maas-api, DB secret, tenant, gateway (+hostname), Kuadrant, Authorino TLS, MaaSModelRefs, auth enforced on `/v1/models`, plus `diagnose-maas.sh --json` |
@@ -76,7 +76,7 @@ Use `/manual-setup-configs` for the by-hand equivalent of any step.
 | 0 | Cluster: `scripts/check-aws-prerequisites.sh`, then `scripts/openshift-installer-master.sh` (or `scripts/integrated-workflow-v2.sh` end to end) | `check-infra.sh --aws` |
 | 1 | Users/IdP (kubeadmin is not allowed for RHOAI): `scripts/setup-users.sh` | `check-infra.sh` (identity rows) |
 | 2 | GPU nodes: `scripts/create-gpu-machineset.sh --instance-type ... --apply`; `scripts/manage-gpu-nodes.sh start` | `check-infra.sh` (gpu rows; allocatable needs NFD + GPU operator from step 3) |
-| 3 | RHOAI + prerequisites: `scripts/install-rhoai-35.sh --channel stable-3.5 [--skip-maas] [--enable-tp-features] [--enable-observability]` | `check-platform.sh` |
+| 3 | RHOAI + prerequisites: `scripts/install-rhoai-36.sh --channel stable-3.6 [--skip-maas] [--enable-tp-features] [--enable-observability]` (3.5 EUS: `scripts/install-rhoai-35.sh --channel stable-3.5`; an existing 3.5 install needs `--upgrade-ack` after `scripts/preflight-rhoai-36-upgrade.sh`) | `check-platform.sh` |
 | 4 | Storage: `scripts/setup-model-storage.sh --backend seaweedfs` | `check-platform.sh` (storage) |
 | 5 | Hardware profiles: `scripts/create-hardware-profile-quick.sh --all` | `check-platform.sh` (hwprofile) |
 | 6 | Dashboard flags: `scripts/enable-dashboard-features.sh` (tell the user which flags are DP) | `check-platform.sh` (dashboard) |

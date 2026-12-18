@@ -1,5 +1,7 @@
 # RHOAI 3.3 Installation Guide
 
+> **EOL (2026-10-05).** RHOAI 3.3 is archived here. The toolkit installer `scripts/install-rhoai-33.sh` and `lib/manifests/rhoai/datasciencecluster-v3.yaml` were removed, so references below to them no longer resolve. For new installs use `scripts/install-rhoai-36.sh` (or `scripts/install-rhoai-35.sh` for 3.5 EUS).
+
 This guide covers the installation of Red Hat OpenShift AI (RHOAI) 3.3 on OpenShift 4.19+.
 
 ## Key Differences from 3.2

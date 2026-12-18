@@ -9,6 +9,7 @@
 _MODEL_REGISTRY_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$_MODEL_REGISTRY_LIB_DIR/lib/utils/colors.sh" 2>/dev/null || true
 source "$_MODEL_REGISTRY_LIB_DIR/lib/utils/common.sh" 2>/dev/null || true
+source "$_MODEL_REGISTRY_LIB_DIR/lib/utils/rhoai-version.sh" 2>/dev/null || true
 
 ################################################################################
 # Model Registry Setup
@@ -33,35 +34,61 @@ setup_model_registry() {
     ############################################################################
     print_step "Step 1: Checking modelregistry component in DataScienceCluster..."
     
-    local mr_state=$(oc get datasciencecluster default-dsc -o jsonpath='{.spec.components.modelregistry.managementState}' 2>/dev/null || echo "")
-    
+    # DSC layout differs by version (dsc_component_path in lib/utils/rhoai-version.sh):
+    #   < 3.6 : spec.components.modelregistry{managementState, registriesNamespace}
+    #   >= 3.6: spec.components.aiHub{managementState, instancesNamespace}  (DSC v3)
+    local mr_state
+    mr_state=$(dsc_component_state modelregistry 2>/dev/null || echo "")
+
     if [ "$mr_state" = "Managed" ]; then
         print_success "modelregistry already Managed in DSC [SKIP]"
     else
         print_step "Enabling modelregistry in DataScienceCluster..."
-        oc patch datasciencecluster default-dsc --type=merge -p '{
-            "spec": {
-                "components": {
-                    "modelregistry": {
-                        "managementState": "Managed",
-                        "registriesNamespace": "rhoai-model-registries"
-                    }
-                }
-            }
-        }'
+        local mr_path
+        mr_path=$(dsc_component_path modelregistry)
+        if is_rhoai_36_or_higher; then
+            # instancesNamespace is immutable while Managed: enable first, then set the
+            # namespace only if the operator has not already defaulted it.
+            dsc_set_component_state modelregistry Managed
+            local inst_ns
+            inst_ns=$(oc get datasciencecluster default-dsc -o json 2>/dev/null | \
+                jq -r --argjson p "$mr_path" '.spec.components | getpath($p).instancesNamespace // empty' 2>/dev/null)
+            if [ -z "$inst_ns" ]; then
+                jq -n --argjson p "$mr_path" --arg ns "$registry_ns" \
+                    '{spec:{components:{}}} | setpath(["spec","components"]+$p+["instancesNamespace"]; $ns)' | \
+                    oc patch datasciencecluster default-dsc --type=merge --patch-file /dev/stdin || \
+                    print_warning "Could not set aiHub.instancesNamespace (immutable while Managed; default is rhoai-model-registries)"
+            fi
+        else
+            jq -n --argjson p "$mr_path" --arg ns "$registry_ns" \
+                '{spec:{components:{}}} | setpath(["spec","components"]+$p+["managementState"]; "Managed") | setpath(["spec","components"]+$p+["registriesNamespace"]; $ns)' | \
+                oc patch datasciencecluster default-dsc --type=merge --patch-file /dev/stdin
+        fi
         print_success "modelregistry enabled in DSC"
         
         # Wait for operator to reconcile
         print_step "Waiting for Model Registry operator to be ready..."
-        local elapsed=0
-        while [ $elapsed -lt 90 ]; do
-            if oc get modelregistry default-modelregistry -o jsonpath='{.status.phase}' 2>/dev/null | grep -q "Ready"; then
-                print_success "Model Registry operator is ready"
-                break
+        if is_rhoai_36_or_higher; then
+            # On 3.6 "oc get modelregistry default-modelregistry" resolves to the namespaced
+            # instance CRD and times out; wait on the DSC condition instead.
+            local mr_cond
+            mr_cond=$(dsc_condition_name modelregistry)
+            if oc wait --for=condition="${mr_cond}"=True datasciencecluster/default-dsc --timeout=180s 2>/dev/null; then
+                print_success "Model Registry operator is ready (${mr_cond})"
+            else
+                print_warning "${mr_cond} did not become True within 180s (continuing)"
             fi
-            sleep 5
-            elapsed=$((elapsed + 5))
-        done
+        else
+            local elapsed=0
+            while [ $elapsed -lt 90 ]; do
+                if oc get modelregistry default-modelregistry -o jsonpath='{.status.phase}' 2>/dev/null | grep -q "Ready"; then
+                    print_success "Model Registry operator is ready"
+                    break
+                fi
+                sleep 5
+                elapsed=$((elapsed + 5))
+            done
+        fi
     fi
     
     ############################################################################

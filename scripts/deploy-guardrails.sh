@@ -58,6 +58,19 @@ check_login() {
     print_success "Connected to OpenShift cluster"
 }
 
+# FMS GuardrailsOrchestrator (TrustyAI) is removed in RHOAI 3.6 -- stop early there.
+check_fms_guardrails_supported() {
+    if [ -f "$BASE_DIR/lib/utils/rhoai-version.sh" ]; then
+        source "$BASE_DIR/lib/utils/rhoai-version.sh" 2>/dev/null || true
+        detect_rhoai_version 2>/dev/null || true
+        if is_rhoai_36_or_higher 2>/dev/null; then
+            print_error "The FMS GuardrailsOrchestrator was removed in RHOAI 3.6 (detected ${RHOAI_VERSION:-3.6})"
+            print_info "Use the NeMo Guardrails path instead: scripts/deploy-nemo-guardrails.sh"
+            exit 1
+        fi
+    fi
+}
+
 # Check prerequisites
 check_prerequisites() {
     print_step "Checking prerequisites..."
@@ -400,6 +413,7 @@ verify_deployment() {
 main() {
     print_header
     check_login
+    check_fms_guardrails_supported
     check_prerequisites
     get_namespace
     find_models

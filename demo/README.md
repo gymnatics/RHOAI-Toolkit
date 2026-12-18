@@ -20,6 +20,12 @@ This folder contains demo scripts and applications for RHOAI.
 > `OGXServer` instead of a `LlamaStackDistribution` on 3.5+. See
 > [docs/guides/rhoai-3.5/RHOAI-35-WHATS-NEW.md](../docs/guides/rhoai-3.5/RHOAI-35-WHATS-NEW.md).
 
+> **RHOAI 3.6 note**: FMS Guardrails is removed in 3.6, so `../scripts/deploy-guardrails.sh` and
+> `lemonade-trustyai-demo/deploy.sh` exit on 3.6 and point to `../scripts/deploy-nemo-guardrails.sh`.
+> MaaS demos that put more than one model on the MaaS gateway can hit RHAI-147650 (istiod crash; new
+> LLMInferenceServices stay `HTTPRoutesNotReady`, no workaround). DSC, dashboard flag and upgrade
+> changes: [docs/guides/rhoai-3.6/RHOAI-36-WHATS-NEW.md](../docs/guides/rhoai-3.6/RHOAI-36-WHATS-NEW.md).
+
 ## 📁 Contents
 
 | Directory/File | Description |
@@ -117,6 +123,8 @@ See `llamastack-demo/README.md` for full documentation.
 
 Deploy TrustyAI Guardrails Orchestrator to protect LLMs with PII detection and safety filters.
 
+> **Not supported on RHOAI 3.6** (FMS Guardrails removed). Use `./scripts/deploy-nemo-guardrails.sh`.
+
 ### Quick Start
 
 ```bash
@@ -152,6 +160,8 @@ See `guardrails-demo/README.md` for full documentation.
 Vendors and deploys the upstream [rh-ai-quickstart/lemonade-stand-assistant](https://github.com/rh-ai-quickstart/lemonade-stand-assistant)
 Helm chart as-is: Llama 3.2 3B + TrustyAI Guardrails Orchestrator (FMS Orchestr8) wired to
 HAP, prompt-injection, and language detectors, plus a chat app and Shiny metrics dashboard.
+
+Not supported on RHOAI 3.6 (FMS Guardrails removed): `deploy.sh` exits and points to `scripts/deploy-nemo-guardrails.sh`.
 
 Different from `lemonade-stand-demo/` (which proxies through **NeMo Guardrails** instead).
 

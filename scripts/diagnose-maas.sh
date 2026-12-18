@@ -131,7 +131,8 @@ else
         else
             dotted_note=""
             rhoai_patch=$(printf '%s' "${RHOAI_VERSION:-}" | cut -d. -f3 | tr -dc '0-9')
-            if [ "${RHOAI_MINOR_VERSION:-5}" -eq 5 ] 2>/dev/null && [ "${rhoai_patch:-0}" -lt 1 ] 2>/dev/null; then
+            # Scoped to 3.5.0 only (RHAI-127724 fixed in 3.5.1; 3.6 is a different minor)
+            if [ "${RHOAI_MAJOR_VERSION:-3}" -eq 3 ] 2>/dev/null && [ "${RHOAI_MINOR_VERSION:-5}" -eq 5 ] 2>/dev/null && [ "${rhoai_patch:-0}" -lt 1 ] 2>/dev/null; then
                 dotted_secrets=$(oc get secrets -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name' --no-headers 2>/dev/null \
                     | awk '$2 ~ /\./ && $2 !~ /^sh\.helm/ && $2 !~ /dockercfg/ && $2 !~ /^builder-/ && $2 !~ /^deployer-/ && $2 !~ /token-/ {print}' | wc -l | tr -d ' ')
                 dotted_note=" Dotted secret names are fixed in 3.5.1 (RHAI-127724); found: $dotted_secrets."
@@ -235,7 +236,11 @@ fi
 print_step "[5/11] Payload-processing OOM..."
 pp_limit=$(oc get deployment payload-processing -n openshift-ingress -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}' 2>/dev/null)
 if [ -z "$pp_limit" ]; then
-    record "payload-processing-oom" "N/A" "-" "payload-processing deployment not found"
+    if is_rhoai_36_or_higher 2>/dev/null; then
+        record "payload-processing-oom" "INFO" "-" "payload-processing (IPP) is absent on RHOAI 3.6+ fresh installs (Praxis replaces it) -- expected"
+    else
+        record "payload-processing-oom" "N/A" "-" "payload-processing deployment not found"
+    fi
 else
     pp_limit_mi=$(echo "$pp_limit" | grep -oE '^[0-9]+')
     pp_unit=$(echo "$pp_limit" | grep -oE '[A-Za-z]+$')
@@ -408,6 +413,24 @@ else
 fi
 
 ################################################################################
+# Extra: Kuadrant fail-open (RHCL MissingDependency)
+################################################################################
+print_step "[extra] Kuadrant MissingDependency (RHCL fail-open)..."
+if [ "$IS_35" = true ]; then
+    kd_reason=$(oc get kuadrant kuadrant -n kuadrant-system -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}' 2>/dev/null)
+    if [ -z "$kd_reason" ]; then
+        record "kuadrant-missing-dependency" "N/A" "-" "Kuadrant CR not found in kuadrant-system"
+    elif [ "$kd_reason" = "MissingDependency" ]; then
+        kd_ns=$(oc get subscription -A -o jsonpath='{range .items[?(@.spec.name=="rhcl-operator")]}{.metadata.namespace}{end}' 2>/dev/null)
+        record "kuadrant-missing-dependency" "FAIL" "High" "Kuadrant Ready reason is MissingDependency: MaaS/llm-d endpoints may accept unauthenticated requests (fail-open). Once the Gateway is Programmed run: oc delete pod -n ${kd_ns:-openshift-operators} -l app=kuadrant,control-plane=controller-manager"
+    else
+        record "kuadrant-missing-dependency" "PASS" "-" "Kuadrant Ready reason: $kd_reason"
+    fi
+else
+    record "kuadrant-missing-dependency" "N/A" "-" "Checked on RHOAI 3.5+ only"
+fi
+
+################################################################################
 # Output
 ################################################################################
 
@@ -442,6 +465,7 @@ else
             AT_RISK) icon="${YELLOW}⚠ AT RISK${NC}" ;;
             WARN) icon="${YELLOW}⚠ WARN   ${NC}" ;;
             N/A) icon="${CYAN}- N/A    ${NC}" ;;
+            INFO) icon="${CYAN}i INFO   ${NC}" ;;
             *) icon="? UNKNOWN" ;;
         esac
         echo -e "$icon [$severity] $issue"

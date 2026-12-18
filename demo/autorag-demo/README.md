@@ -10,6 +10,10 @@ Automated RAG pipeline optimization -- finds the best retrieval-augmented genera
 > for the full list of changes. On 3.5+, OGX bring-up needs a multi-step workaround cascade —
 > see [Known issues (RHOAI 3.5)](#known-issues-rhoai-35) below.
 
+> **RHOAI 3.6 note:** AutoRAG is GA in 3.6 (dashboard flag `autorag` on by default). AutoRAG runs and
+> configurations created under the 3.5 Technology Preview are not reusable on 3.6. Dashboard flag
+> changes: [docs/guides/rhoai-3.6/RHOAI-36-WHATS-NEW.md](../../docs/guides/rhoai-3.6/RHOAI-36-WHATS-NEW.md).
+
 ## What AutoRAG Does
 
 Provide documents and test questions, and AutoRAG automatically:

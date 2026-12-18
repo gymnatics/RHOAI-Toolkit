@@ -3,7 +3,8 @@
 # dcgm-exporter pin helpers (RHAI-139289 / TRK-036)
 #
 # GPU Operator 26.7.x ships dcgm-exporter 4.9.x, which renames DCGM metrics.
-# RHOAI 3.5 GPU dashboards still query the old names and show no data.
+# RHOAI 3.5 and 3.6 GPU dashboards still query the old names and show no data
+# (RHAI-139289 is not fixed in 3.6.0).
 # Workaround: pin spec.dcgmExporter on the ClusterPolicy to a 4.8.x exporter.
 #
 # The pin is OPT-IN for installers (ensure_dcgm_exporter_pin only warns unless
@@ -243,7 +244,7 @@ ensure_dcgm_exporter_pin() {
     if [ "$DCGM_EXPORTER_PIN" = "true" ]; then
         dcgm_exporter_pin_apply || print_warning "dcgm-exporter pin failed; run scripts/fix-dcgm-exporter-metrics.sh"
     else
-        print_warning "GPU Operator default dcgm-exporter $ver renames DCGM metrics; RHOAI 3.5 GPU dashboards will show no data (RHAI-139289). To pin: scripts/fix-dcgm-exporter-metrics.sh (or set DCGM_EXPORTER_PIN=true)"
+        print_warning "GPU Operator default dcgm-exporter $ver renames DCGM metrics; RHOAI 3.5 and 3.6 GPU dashboards will show no data (RHAI-139289, unfixed in 3.6.0). To pin: scripts/fix-dcgm-exporter-metrics.sh (or set DCGM_EXPORTER_PIN=true)"
     fi
     return 0
 }

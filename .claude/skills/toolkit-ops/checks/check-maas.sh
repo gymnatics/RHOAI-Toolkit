@@ -4,7 +4,7 @@
 #
 # Usage: check-maas.sh [--no-diagnose] [--json] [--quiet] [--timeout N]
 #
-# Static checks for RHOAI 3.5 (aigateway) and 3.4 (kserve.modelsAsService), then folds in
+# Static checks for RHOAI 3.5/3.6 (aigateway) and 3.4 (kserve.modelsAsService), then folds in
 # `scripts/diagnose-maas.sh --json` (read-only without --fix: 11 known-issue checks).
 # Functional E2E (deploys a simulator, creates an API key) is scripts/verify-maas.sh -- it MUTATES
 # the cluster, so it is not called here; SKILL.md gates it behind user approval.
@@ -23,7 +23,7 @@ case "$RHOAI_MM" in
              conds="AIGatewayReady ModelsAsAServiceReady" ;;
     3.4)     field='.spec.components.kserve.modelsAsService.managementState'
              conds="ModelsAsServiceReady" ;;
-    *)       record maas version SKIP "RHOAI $RHOAI_MM: MaaS checks cover 3.4/3.5 only (3.3 TP is EOL)"; ops_summary; exit 0 ;;
+    *)       record maas version SKIP "RHOAI $RHOAI_MM: MaaS checks cover 3.4/3.5/3.6 (3.3 is EOL and removed)"; ops_summary; exit 0 ;;
 esac
 state="$(echo "$dsc_json" | jq -r "$field // \"unset\"")"
 if [ "$state" != "Managed" ]; then
@@ -77,7 +77,21 @@ fi
 # (RHCL/field-source install), so search all namespaces.
 kq="$(kjq '[.items[0].status.conditions[]? | select(.type=="Ready")][0].status // "missing"' kuadrant -A)"
 kns="$(kjq '.items[0].metadata.namespace // "?"' kuadrant -A)"
-[ "$kq" = "True" ] && record maas kuadrant PASS "Kuadrant Ready ($kns)" || record maas kuadrant FAIL "Kuadrant Ready=$kq" "scripts/fix-kuadrant-istio.sh"
+kreason="$(kjq '[.items[0].status.conditions[]? | select(.type=="Ready")][0].reason // empty' kuadrant -A)"
+if [ "$kq" = "True" ]; then
+    record maas kuadrant PASS "Kuadrant Ready ($kns)"
+elif [ "$kreason" = "MissingDependency" ]; then
+    # RHCL fail-open: the kuadrant operator started before Authorino/Limitador/the Gateway provider, so
+    # MaaS / llm-d endpoints may accept unauthenticated requests. Hint only (this check never mutates).
+    record maas kuadrant FAIL "Kuadrant Ready=$kq reason=MissingDependency (RHCL fail-open: endpoints may skip auth)" \
+        "Once the maas-default-gateway is Programmed, restart the kuadrant controller (needs user approval): oc delete pod -n <rhcl-namespace> -l app=kuadrant,control-plane=controller-manager"
+else
+    record maas kuadrant FAIL "Kuadrant Ready=$kq" "scripts/fix-kuadrant-istio.sh"
+fi
+# payload-processing (IPP) is absent on fresh RHOAI 3.6 installs (Praxis replaces it): not a failure
+if ver_ge "$RHOAI_MM" "3.6" && [ -z "$(k get deploy payload-processing -n openshift-ingress -o name)" ]; then
+    record maas payload-processing INFO "payload-processing (IPP) not present on RHOAI $RHOAI_MM (expected on fresh 3.6 installs)"
+fi
 atls="$(kjq '[.items[] | select(.metadata.name=="authorino")][0].spec.listener.tls.enabled // empty' authorino -A)"
 [ "$atls" = "true" ] && record maas authorino-tls PASS "Authorino listener TLS enabled" || record maas authorino-tls WARN "Authorino TLS enabled=${atls:-?}" "lib/functions/operators.sh configure_authorino_tls"
 
@@ -125,7 +139,7 @@ if $RUN_DIAG; then
     out="$("$OPS_ROOT_DIR/scripts/diagnose-maas.sh" --json 2>/dev/null | sed -n '/^{/,$p')"
     if echo "$out" | jq -e .checks >/dev/null 2>&1; then
         while IFS=$'\t' read -r issue status sev msg; do
-            case "$status" in PASS) s=PASS ;; FAIL) s=FAIL ;; SKIP|N/A) s=SKIP ;; *) s=WARN ;; esac
+            case "$status" in PASS) s=PASS ;; FAIL) s=FAIL ;; INFO) s=INFO ;; SKIP|N/A) s=SKIP ;; *) s=WARN ;; esac
             record maas-diag "$issue" "$s" "[$sev] $msg" "scripts/diagnose-maas.sh (--fix applies the safe fixes: needs user approval)"
         done < <(echo "$out" | jq -r '.checks[] | [.issue, .status, .severity, .message] | @tsv')
     else

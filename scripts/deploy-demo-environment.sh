@@ -258,7 +258,8 @@ deploy_feast() {
     if [ -f "$ROOT_DIR/lib/functions/rhoai.sh" ]; then
         source "$ROOT_DIR/lib/functions/rhoai.sh" 2>/dev/null || true
         if type deploy_banking_demo &>/dev/null; then
-            deploy_banking_demo
+            # Default namespace matches the demo test matrix / toolkit-ops (feast-demo)
+            deploy_banking_demo "${FEAST_NAMESPACE:-feast-demo}"
             return
         fi
     fi
@@ -356,15 +357,15 @@ echo ""
 
 if [ "$SKIP_CORE" = false ]; then
     print_step "Step 1: Core Platform"
-    if [ -f "$ROOT_DIR/scripts/install-rhoai-34.sh" ]; then
-        print_info "Run scripts/install-rhoai-34.sh separately for full RHOAI setup"
+    if [ -f "$ROOT_DIR/scripts/install-rhoai-36.sh" ]; then
+        print_info "Run scripts/install-rhoai-36.sh separately for full RHOAI setup"
         print_info "Or use --skip-core if RHOAI is already installed"
         read -rp "Skip core setup and deploy demos only? (Y/n): " skip_confirm
         skip_confirm="${skip_confirm:-Y}"
         if [[ "$skip_confirm" =~ ^[Yy]$ ]]; then
             SKIP_CORE=true
         else
-            bash "$ROOT_DIR/scripts/install-rhoai-34.sh"
+            bash "$ROOT_DIR/scripts/install-rhoai-36.sh"
         fi
     fi
 fi

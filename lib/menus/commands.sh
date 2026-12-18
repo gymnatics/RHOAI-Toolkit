@@ -12,9 +12,9 @@ show_commands_help() {
     echo -e "${CYAN}Available commands:${NC}"
     echo ""
     echo -e "${MAGENTA}Installation:${NC}"
-    echo "  install rhoai-35              Full RHOAI 3.5 install [Recommended]"
-    echo "  install rhoai-34              Full RHOAI 3.4 install"
-    echo "  install rhoai-33              Full RHOAI 3.3 install"
+    echo "  install rhoai-36              Full RHOAI 3.6 install [Recommended]"
+    echo "  install rhoai-35              Full RHOAI 3.5 install [EUS]"
+    echo "  install rhoai-34              RHOAI 3.4 install [EOL, unsupported, legacy/]"
     echo "  install minimal               Minimal RHOAI (choose operators)"
     echo ""
     echo -e "${MAGENTA}Model Management:${NC}"
@@ -73,7 +73,7 @@ show_commands_help() {
     echo ""
     echo -e "${CYAN}Examples:${NC}"
     echo "  ./rhoai-toolkit.sh deploy demo webui"
-    echo "  ./rhoai-toolkit.sh install rhoai-35 --skip-prerequisites"
+    echo "  ./rhoai-toolkit.sh install rhoai-36 --skip-prerequisites"
     echo "  ./rhoai-toolkit.sh setup maas"
     echo ""
 }
@@ -94,21 +94,27 @@ route_command() {
             ;;
         install)
             case "$subcmd" in
+                rhoai-36|rhoai36|36)
+                    exec "$_COMMANDS_DIR/scripts/install-rhoai-36.sh" "$@"
+                    ;;
                 rhoai-35|rhoai35|35)
                     exec "$_COMMANDS_DIR/scripts/install-rhoai-35.sh" "$@"
                     ;;
                 rhoai-34|rhoai34|34)
-                    exec "$_COMMANDS_DIR/scripts/install-rhoai-34.sh" "$@"
+                    # EOL (2026-11-16): unsupported legacy installer; it shows an EOL banner
+                    # and requires --i-know-eol (or an interactive confirmation).
+                    exec "$_COMMANDS_DIR/legacy/scripts/install-rhoai-34.sh" "$@"
                     ;;
                 rhoai-33|rhoai33|33)
-                    exec "$_COMMANDS_DIR/scripts/install-rhoai-33.sh" "$@"
+                    print_error "RHOAI 3.3 is EOL (2026-10-05) and no longer supported by the toolkit"
+                    return 1
                     ;;
                 minimal)
                     exec "$_COMMANDS_DIR/scripts/install-rhoai-minimal.sh" "$@"
                     ;;
                 *)
                     print_error "Unknown install target: $subcmd"
-                    echo "Available: rhoai-35, rhoai-34, rhoai-33, minimal"
+                    echo "Available: rhoai-36, rhoai-35, rhoai-34 (EOL, legacy), minimal"
                     return 1
                     ;;
             esac

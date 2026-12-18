@@ -2,6 +2,10 @@
 
 Test MaaS API key authentication and token rate limiting enforcement in a workbench.
 
+> **RHOAI 3.6.0 known issue (RHAI-147650):** istiod (OSSM 1.30.4) crashes when more than one model is
+> served on the MaaS gateway, and new LLMInferenceServices stay `HTTPRoutesNotReady`. There is no workaround.
+> Multi-model and multi-subscription comparisons need two models on the gateway, so they can hit this on 3.6.
+
 ## What It Demonstrates
 
 1. **API Key auth** -- `sk-oai-` keys generated from Gen AI Studio, validated by Authorino via PostgreSQL

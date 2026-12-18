@@ -4,6 +4,9 @@ A production-grade enterprise AI agent platform built on **Red Hat OpenShift AI 
 
 The reference implementation deploys a **DBS Bank Loan Processing Agent** that orchestrates credit checks, KYC verification, affordability analysis, loan calculation, and customer notification — all governed by zero-trust security, multi-level policy enforcement, and AI guardrails.
 
+> **RHOAI 3.6:** the FMS Guardrails Orchestrator used by `deploy/07-guardrails.yaml` is removed in 3.6.
+> That step is not supported on 3.6; use NeMo Guardrails (`scripts/deploy-nemo-guardrails.sh`) instead.
+
 ---
 
 ## Platform Capabilities

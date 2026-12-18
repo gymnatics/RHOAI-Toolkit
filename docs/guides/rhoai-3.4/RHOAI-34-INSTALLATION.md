@@ -1,5 +1,7 @@
 # RHOAI 3.4 Installation Guide
 
+> **EOL (2026-11-16).** The installer moved from `scripts/install-rhoai-34.sh` to `legacy/scripts/install-rhoai-34.sh` and needs `--i-know-eol` (see [legacy/README.md](../../../legacy/README.md)). Paths below that say `scripts/install-rhoai-34.sh` should be read as the legacy path. For new installs use `scripts/install-rhoai-36.sh` (or `scripts/install-rhoai-35.sh` for 3.5 EUS).
+
 ## Prerequisites
 
 - OpenShift Container Platform 4.19+ (4.20+ recommended for llm-d)

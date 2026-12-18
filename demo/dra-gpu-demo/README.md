@@ -6,6 +6,7 @@ Dynamic Resource Allocation (DRA) for NVIDIA GPUs on OpenShift, using the GPU Op
 > - DRA (`resource.k8s.io/v1`) is **GA on OpenShift 4.21** (no feature gate). Partitionable devices are Technology Preview.
 > - `GPUCluster` is `nvidia.com/v1alpha1`, shipped in **GPU Operator 26.7** (channel `v26.7`). The DRA driver's full-GPU allocation is GA; its alpha features are off.
 > - Consuming ResourceClaims from RHOAI 3.5 workloads (the InferenceService in `--with-model`) is **NOT a documented OpenShift AI procedure**. It worked in the upstream workshop; treat it as unsupported.
+> - RHOAI 3.6 adds `HardwareProfile.spec.dra` and the Technology Preview dashboard flag `hardwareProfileDRA`. The toolkit does not use either yet; this demo still uses plain ResourceClaims.
 > - Kueue DRA quota management is Technology Preview and needs Kueue 1.4 (the toolkit pins 1.3, see TRK-005). It is not part of this demo.
 > - `DRAExtendedResource` is not available on OCP 4.21/4.22, so `nvidia.com/gpu` requests never work on the DRA node. Workloads must use ResourceClaims.
 
