@@ -1,0 +1,16 @@
+# OpenShift Lightspeed operator (own namespace + OperatorGroup).
+# Variables (explicit envsubst list): OLS_CHANNEL
+# Created by install_lightspeed_operator (lib/functions/operators.sh).
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: lightspeed-operator
+  namespace: openshift-lightspeed
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+spec:
+  channel: ${OLS_CHANNEL}
+  installPlanApproval: Automatic
+  name: lightspeed-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace

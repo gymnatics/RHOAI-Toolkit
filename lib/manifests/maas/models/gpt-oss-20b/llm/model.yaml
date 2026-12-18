@@ -33,7 +33,11 @@ spec:
         effect: NoSchedule
     containers:
       - name: main
-        image: registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.3.0
+        image: registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:dd52343af134f3cd55b95c699e4ce8a7fe3cdf5ceb7d4117259c8aa34603e35d  # vLLM image bundled with RHOAI 3.6.0 (rhods-operator relatedImages rhaii_vllm_cuda_image)
+        # Tool calling (needed by OpenShift Lightspeed MCP tools); gpt-oss uses the "openai" parser.
+        args:
+          - "--enable-auto-tool-choice"
+          - "--tool-call-parser=openai"
         resources:
           requests:
             nvidia.com/gpu: "1"  # equals the limit; matches what the gpu-profile webhook would add

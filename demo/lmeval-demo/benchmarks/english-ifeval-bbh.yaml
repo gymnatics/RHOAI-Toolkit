@@ -2,7 +2,7 @@
 # Tests instruction following and advanced reasoning
 #
 # Usage:
-#   export NAMESPACE MODEL_NAME MODEL_NAMESPACE SA_TOKEN TOKENIZER
+#   export NAMESPACE MODEL_NAME MODEL_NAMESPACE TOKENIZER MODEL_BASE_URL
 #   envsubst < english-ifeval-bbh.yaml | oc apply -f -
 ---
 apiVersion: trustyai.opendatahub.io/v1alpha1
@@ -12,6 +12,7 @@ metadata:
   namespace: ${NAMESPACE}
 spec:
   model: local-completions
+  allowOnline: true
   modelArgs:
     - name: model
       value: "${MODEL_NAME}"
@@ -19,6 +20,8 @@ spec:
       value: "${TOKENIZER}"
     - name: tokenized_requests
       value: "False"
+    - name: base_url
+      value: "${MODEL_BASE_URL}/completions"
   taskList:
     taskNames:
       - ifeval
@@ -29,9 +32,10 @@ spec:
     container:
       env:
         - name: OPENAI_API_KEY
-          value: "${SA_TOKEN}"
-        - name: OPENAI_BASE_URL
-          value: "https://${MODEL_NAME}-predictor.${MODEL_NAMESPACE}.svc:8080/v1"
+          valueFrom:
+            secretKeyRef:
+              name: lmeval-sa-token
+              key: token
         - name: OPENAI_VERIFY_SSL
           value: "False"
       resources:
@@ -49,6 +53,7 @@ metadata:
   namespace: ${NAMESPACE}
 spec:
   model: local-completions
+  allowOnline: true
   modelArgs:
     - name: model
       value: "${MODEL_NAME}"
@@ -56,6 +61,8 @@ spec:
       value: "${TOKENIZER}"
     - name: tokenized_requests
       value: "False"
+    - name: base_url
+      value: "${MODEL_BASE_URL}/completions"
   taskList:
     taskNames:
       - bbh
@@ -66,9 +73,10 @@ spec:
     container:
       env:
         - name: OPENAI_API_KEY
-          value: "${SA_TOKEN}"
-        - name: OPENAI_BASE_URL
-          value: "https://${MODEL_NAME}-predictor.${MODEL_NAMESPACE}.svc:8080/v1"
+          valueFrom:
+            secretKeyRef:
+              name: lmeval-sa-token
+              key: token
         - name: OPENAI_VERIFY_SSL
           value: "False"
       resources:

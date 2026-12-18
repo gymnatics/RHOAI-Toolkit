@@ -301,7 +301,9 @@ get_maas_endpoint() {
 # Echoes the token/key on success, returns 1 on failure.
 ################################################################################
 get_maas_api_key() {
-    detect_rhoai_version
+    # detect_rhoai_version prints a status line on stdout; keep it off stdout so
+    # callers capturing the key with $(...) get only the key.
+    detect_rhoai_version >&2
 
     if is_rhoai_34_or_higher; then
         local subscription="${1:?subscription name required (e.g. simulator-free)}"

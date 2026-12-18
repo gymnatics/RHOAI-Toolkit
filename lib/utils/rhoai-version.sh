@@ -154,6 +154,7 @@ dsc_component_path() {
             modelregistry) echo '["aiHub"]' ;;
             feast)         echo '["data","featureStore"]' ;;
             maas)          echo '["aigateway","modelsAsAService"]' ;;
+            trustyai)      echo '["trustyai"]' ;;
             llamastack|trainingoperator) return 2 ;;
             *) return 2 ;;
         esac
@@ -169,6 +170,7 @@ dsc_component_path() {
                     echo '["kserve","modelsAsService"]'
                 fi
                 ;;
+            trustyai)      echo '["trustyai"]' ;;
             llamastack)    echo '["llamastackoperator"]' ;;
             trainingoperator) echo '["trainingoperator"]' ;;
             *) return 2 ;;
@@ -192,6 +194,35 @@ dsc_set_component_state() {
     jq -n --argjson p "$path" --arg s "$state" \
         '{spec:{components:{}}} | setpath(["spec","components"]+$p+["managementState"]; $s)' | \
         oc patch datasciencecluster default-dsc --type=merge --patch-file /dev/stdin
+}
+
+# Set the TrustyAI LMEval policy on the DSC (merge patch; never touches managementState).
+# Usage: dsc_set_lmeval_policy <online allow|deny> [<code allow|deny>]
+dsc_set_lmeval_policy() {
+    local online="$1" code="${2:-}" path
+    case "$online" in allow|deny) ;; *) echo "dsc_set_lmeval_policy: online must be allow|deny" >&2; return 2 ;; esac
+    if [ -n "$code" ]; then
+        case "$code" in allow|deny) ;; *) echo "dsc_set_lmeval_policy: code must be allow|deny" >&2; return 2 ;; esac
+    fi
+    path=$(dsc_component_path trustyai) || return 2
+    jq -n --argjson p "$path" --arg o "$online" --arg c "$code" \
+        '{spec:{components:{}}}
+         | setpath(["spec","components"]+$p+["eval","lmeval","permitOnline"]; $o)
+         | if $c != "" then setpath(["spec","components"]+$p+["eval","lmeval","permitCodeExecution"]; $c) else . end' | \
+        oc patch datasciencecluster default-dsc --type=merge --patch-file /dev/stdin
+}
+
+# Return 0 if LMEvalJobs may download from the internet (DSC permitOnline=allow,
+# or the operator configmap reports permitOnline=true).
+dsc_lmeval_online_allowed() {
+    local path v
+    path=$(dsc_component_path trustyai) || path='["trustyai"]'
+    v=$(oc get datasciencecluster default-dsc -o json 2>/dev/null | \
+        jq -r --argjson p "$path" '.spec.components | getpath($p).eval.lmeval.permitOnline // ""' 2>/dev/null)
+    [ "$v" = "allow" ] && return 0
+    v=$(oc get configmap trustyai-dsc-config -n redhat-ods-applications \
+        -o jsonpath='{.data.eval\.lmeval\.permitOnline}' 2>/dev/null)
+    [ "$v" = "true" ]
 }
 
 # Print the DSC status condition type that reports readiness of a component.

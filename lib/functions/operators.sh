@@ -485,3 +485,52 @@ install_devspaces_operator() {
     discover_devspaces
     print_success "Dev Spaces Active at ${DEVSPACES_HOST:-<url pending>} (version ${DEVSPACES_VERSION:-unknown})"
 }
+
+# install_lightspeed_operator: install the OpenShift Lightspeed operator (own namespace + OperatorGroup,
+# Subscription on the redhat-operators catalog) unless its CSV already reports Succeeded.
+# NOTE: this adds the Lightspeed console plugin to the web console for every user on the cluster.
+# Manifests: lib/manifests/operators/lightspeed-{namespace,operatorgroup}.yaml, lightspeed-subscription.yaml.tmpl
+install_lightspeed_operator() {
+    print_header "OpenShift Lightspeed operator"
+    local ns="openshift-lightspeed"
+
+    if oc get csv -n "$ns" --no-headers 2>/dev/null | grep "lightspeed-operator" | grep -q "Succeeded"; then
+        print_success "OpenShift Lightspeed operator already installed"
+        return 0
+    fi
+
+    print_step "Creating $ns namespace..."
+    apply_manifest "$_OPERATORS_LIB_DIR/lib/manifests/operators/lightspeed-namespace.yaml" "Lightspeed namespace" || return 1
+
+    local existing_ogs
+    existing_ogs=$(oc get operatorgroup -n "$ns" -o name 2>/dev/null | wc -l | tr -d ' ')
+    if [ "${existing_ogs:-0}" -eq 0 ]; then
+        print_step "Creating OperatorGroup..."
+        apply_manifest "$_OPERATORS_LIB_DIR/lib/manifests/operators/lightspeed-operatorgroup.yaml" "Lightspeed OperatorGroup" || return 1
+    fi
+
+    local channel
+    channel=$(get_operator_channel lightspeed-operator stable)
+    if [ -z "$channel" ]; then
+        print_error "Package manifest 'lightspeed-operator' not found in openshift-marketplace (is redhat-operators enabled?)"
+        return 1
+    fi
+    print_step "Subscribing to OpenShift Lightspeed (channel: $channel)..."
+    export OLS_CHANNEL="$channel"
+    if ! envsubst '${OLS_CHANNEL}' < "$_OPERATORS_LIB_DIR/lib/manifests/operators/lightspeed-subscription.yaml.tmpl" | oc apply -f -; then
+        print_error "Failed to apply the Lightspeed Subscription"
+        return 1
+    fi
+
+    wait_for_operator_ready lightspeed-operator "$ns" 600 || return 1
+
+    local elapsed=0
+    until oc get crd olsconfigs.ols.openshift.io &>/dev/null; do
+        if [ $elapsed -ge 300 ]; then
+            print_error "CRD olsconfigs.ols.openshift.io not available"
+            return 1
+        fi
+        sleep 10; elapsed=$((elapsed + 10))
+    done
+    print_success "OpenShift Lightspeed operator installed"
+}

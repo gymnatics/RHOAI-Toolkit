@@ -8,10 +8,24 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 source "$REPO_ROOT/lib/utils/colors.sh" 2>/dev/null || true
 source "$REPO_ROOT/lib/functions/notebook-env.sh" 2>/dev/null || true
+source "$REPO_ROOT/lib/utils/common.sh"
+source "$REPO_ROOT/lib/functions/operators.sh"
+source "$REPO_ROOT/demo/lib/rhoai-detect.sh"
 
 DEMO_NAMESPACE="${DEMO_NAMESPACE:-lightspeed-demo}"
 MCP_SERVER_NAMESPACE="${MCP_SERVER_NAMESPACE:-0-test}"
 MCP_SERVER_NAME="${MCP_SERVER_NAME:-oc-mcp-server}"
+OLS_CREDENTIALS_SECRET="${OLS_CREDENTIALS_SECRET:-ols-model-credentials}"
+# Model selection (flags override auto-detection); MaaS subscription used to mint the model API key
+OLS_MODEL_ARG=""
+OLS_MODEL_NS_ARG=""
+OLS_MAAS_SUBSCRIPTION="${OLS_MAAS_SUBSCRIPTION:-gpt-oss-20b-premium}"
+OLS_MAAS_KEY_EXPIRES="${OLS_MAAS_KEY_EXPIRES:-2160h}"
+OLS_MODEL_KIND=""
+OLS_MODEL_NS=""
+OLS_API_KEY=""
+EMBED_RE='bge|e5-|embed|nomic-embed'
+OLS_MIN_CONTEXT=8192
 
 echo_info() { echo -e "${BLUE:-}[INFO]${NC:-} $*"; }
 echo_success() { echo -e "${GREEN:-}[OK]${NC:-} $*"; }
@@ -42,10 +56,20 @@ check_prerequisites() {
     # Capture into a variable before grep -q: under `set -o pipefail`, grep -q exits
     # as soon as it finds a match, which can SIGPIPE `oc get csv` mid-write and make
     # the whole pipeline report failure even though the match succeeded.
-    lightspeed_csvs="$(oc get csv -n openshift-lightspeed 2>/dev/null || true)"
-    if ! grep -q lightspeed-operator <<< "$lightspeed_csvs"; then
-        echo_error "OpenShift Lightspeed operator not found. Install it first."
-        exit 1
+    local lightspeed_csvs ols_csv_line ols_major
+    lightspeed_csvs="$(oc get csv -n openshift-lightspeed --no-headers 2>/dev/null || true)"
+    if ! grep -q "lightspeed-operator.*Succeeded" <<< "$lightspeed_csvs"; then
+        echo_warn "OpenShift Lightspeed operator not found; installing it automatically."
+        echo_warn "NOTE: this adds the Lightspeed console plugin to the OpenShift web console for ALL users."
+        echo_warn "Cleanup leaves the operator installed; uninstall commands are printed by '$0 cleanup'."
+        install_lightspeed_operator || { echo_error "Lightspeed operator install failed."; exit 1; }
+        lightspeed_csvs="$(oc get csv -n openshift-lightspeed --no-headers 2>/dev/null || true)"
+    fi
+
+    ols_csv_line="$(grep "lightspeed-operator" <<< "$lightspeed_csvs" | head -1 || true)"
+    ols_major="$(sed -n 's/^lightspeed-operator\.v\([0-9]\{1,\}\)\..*/\1/p' <<< "$ols_csv_line")"
+    if [[ -n "$ols_major" && "$ols_major" -ge 3 ]]; then
+        echo_warn "Lightspeed operator major version is $ols_major; this demo (OLSConfig fields) was validated on 2.0.3 (OCP 4.22)."
     fi
 
     if ! oc get olsconfig cluster &>/dev/null; then
@@ -55,83 +79,129 @@ check_prerequisites() {
     echo_success "Prerequisites met"
 }
 
+# Print the --max-model-len value found in any string of the given resource JSON (stdin), if present.
+_max_model_len_from_args() {
+    jq -r '[.. | strings] as $a
+        | ( [$a[] | select(startswith("--max-model-len=")) | split("=")[1]]
+          + [range(0; ($a|length) - 1) | select($a[.] == "--max-model-len") | $a[. + 1]] )
+        | first // empty' 2>/dev/null
+}
+
 detect_model() {
     echo_info "Detecting available model for Lightspeed..."
 
-    local isvc_name isvc_ns isvc_url model_id="" models_json=""
+    local name="$OLS_MODEL_ARG" ns="$OLS_MODEL_NS_ARG" kind="" url="" model_id="" ctx="" res_json=""
 
-    # Prefer classic InferenceService (has a simple .status.url we can query directly)
-    isvc_name=$(oc get inferenceservice --all-namespaces -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-    isvc_ns=$(oc get inferenceservice --all-namespaces -o jsonpath='{.items[0].metadata.namespace}' 2>/dev/null || true)
-
-    if [[ -n "$isvc_name" ]]; then
-        isvc_url=$(oc get inferenceservice "$isvc_name" -n "$isvc_ns" -o jsonpath='{.status.url}' 2>/dev/null)
-        # .status.url is an external route reachable from this shell, so the
-        # /v1/models lookup below works for this path.
-        models_json=$(curl -sk "${isvc_url}/v1/models" 2>/dev/null || true)
-    elif declare -F detect_llm_endpoint &>/dev/null && detect_llm_endpoint; then
-        # Fall back to LLMInferenceService (RHOAI 3.5+ / MaaS-deployed models) via
-        # the in-cluster workload service -- see lib/functions/notebook-env.sh.
-        isvc_name="$LLM_MODEL_NAME"
-        isvc_ns="$LLM_MODEL_NS"
-        isvc_url="${LLM_BASE_URL%/v1}"
-        # LLM_BASE_URL is a *.svc.cluster.local address, unreachable from this
-        # shell (it's only resolvable inside the cluster's pod network), so the
-        # curl-based /v1/models lookup below would always fail here. The vLLM
-        # served model ID also differs from the K8s resource name (e.g.
-        # "RedHatAI/Qwen3-8B-FP8-dynamic" vs "qwen3-8b") -- read it directly
-        # from the LLMInferenceService spec instead.
-        model_id=$(oc get llminferenceservice "$isvc_name" -n "$isvc_ns" \
-            -o jsonpath='{.spec.model.name}' 2>/dev/null || true)
-        # Query /v1/models from inside the cluster (ubi-minimal has curl built in)
-        # since the *.svc.cluster.local URL isn't reachable from this shell.
-        # No --overrides here: a custom securityContext in the pod override
-        # replaces oc run's generated container spec wholesale and silently
-        # drops the `-- curl ...` command/args. PodSecurity "restricted" warns
-        # on stderr (suppressed below) but still runs the pod fine.
-        models_json=$(oc run lightspeed-model-probe-$$ --image=registry.access.redhat.com/ubi9/ubi-minimal:latest \
-            --rm -i --restart=Never -n "$isvc_ns" \
-            -- curl -sk "${isvc_url}/v1/models" 2>/dev/null || true)
+    if [[ -n "$name" ]]; then
+        # Explicit --model: find it (in --model-ns, or anywhere)
+        if [[ -z "$ns" ]]; then
+            ns=$(oc get llminferenceservice -A -o json 2>/dev/null | jq -r --arg n "$name" '[.items[] | select(.metadata.name==$n)][0].metadata.namespace // empty')
+            [[ -n "$ns" ]] && kind=llmisvc
+            if [[ -z "$ns" ]]; then
+                ns=$(oc get inferenceservice -A -o json 2>/dev/null | jq -r --arg n "$name" '[.items[] | select(.metadata.name==$n)][0].metadata.namespace // empty')
+                [[ -n "$ns" ]] && kind=isvc
+            fi
+        elif oc get llminferenceservice "$name" -n "$ns" &>/dev/null; then
+            kind=llmisvc
+        elif oc get inferenceservice "$name" -n "$ns" &>/dev/null; then
+            kind=isvc
+        fi
+        if [[ -z "$kind" ]]; then
+            echo_error "Model '$name' not found as an LLMInferenceService or InferenceService${ns:+ in $ns}."
+            exit 1
+        fi
+    else
+        # Prefer an LLMInferenceService behind MaaS (has a gateway-external address); gpt-oss-20b first
+        local pick
+        pick=$(oc get llminferenceservice -A -o json 2>/dev/null | jq -r '
+            [.items[] | select([.status.addresses[]? | select(.name=="gateway-external")] | length > 0)]
+            | (map(select(.metadata.name=="gpt-oss-20b")) + .)[0]
+            | select(. != null) | "\(.metadata.namespace) \(.metadata.name)"')
+        if [[ -n "$pick" ]]; then
+            ns="${pick%% *}"; name="${pick##* }"; kind=llmisvc
+        else
+            # Classic InferenceService, skipping embedding models
+            pick=$(oc get inferenceservice -A -o json 2>/dev/null | jq -r --arg re "$EMBED_RE" '
+                [.items[] | select(.metadata.name | test($re) | not)][0]
+                | select(. != null) | "\(.metadata.namespace) \(.metadata.name)"')
+            if [[ -n "$pick" ]]; then
+                ns="${pick%% *}"; name="${pick##* }"; kind=isvc
+            fi
+        fi
+        if [[ -z "$name" ]]; then
+            echo_error "No LLMInferenceService or (non-embedding) InferenceService found. Deploy a model first or use --model/--model-ns."
+            exit 1
+        fi
     fi
 
-    if [[ -z "$isvc_name" ]]; then
-        echo_error "No InferenceService or LLMInferenceService found. Deploy a model first."
+    if [[ "$kind" == "llmisvc" ]]; then
+        res_json=$(oc get llminferenceservice "$name" -n "$ns" -o json)
+        # gateway-external address ending in /<ns>/<name> (MaaS per-model path)
+        url=$(jq -r --arg p "/$ns/$name" '[.status.addresses[]? | select(.name=="gateway-external") | select(.url | endswith($p))][0].url // empty' <<< "$res_json")
+        if [[ -z "$url" ]]; then
+            echo_error "No gateway-external address (ending in /$ns/$name) on LLMInferenceService $name; is it behind the MaaS gateway and Ready?"
+            exit 1
+        fi
+        url="${url%/}"
+        model_id=$(jq -r '.spec.model.name // empty' <<< "$res_json")
+        [[ -z "$model_id" ]] && model_id="$name"
+        ctx=$(_max_model_len_from_args <<< "$res_json")
+        if ! jq -e '[.. | strings] | index("--enable-auto-tool-choice")' <<< "$res_json" >/dev/null 2>&1; then
+            echo_warn "$name has no --enable-auto-tool-choice in its vLLM args: Lightspeed MCP tool calls will likely fail."
+        fi
+        # MaaS API key (needed to query /v1/models and stored as the provider credential)
+        OLS_API_KEY=$(get_maas_api_key "$OLS_MAAS_SUBSCRIPTION" "$OLS_MAAS_KEY_EXPIRES" 2>/dev/null || true)
+        if [[ -z "$OLS_API_KEY" ]]; then
+            OLS_API_KEY=$(get_maas_api_key "$OLS_MAAS_SUBSCRIPTION" "168h" 2>/dev/null || true)
+        fi
+        if [[ -z "$OLS_API_KEY" ]]; then
+            echo_error "Could not mint a MaaS API key for subscription '$OLS_MAAS_SUBSCRIPTION'. Check --maas-subscription and that MaaS is deployed."
+            exit 1
+        fi
+        if [[ -z "$ctx" ]]; then
+            ctx=$(curl -sk -H "Authorization: Bearer $OLS_API_KEY" "${url}/v1/models" 2>/dev/null | jq -r '.data[0].max_model_len // empty' 2>/dev/null || true)
+        fi
+    else
+        res_json=$(oc get inferenceservice "$name" -n "$ns" -o json)
+        # .status.url is an external route reachable from this shell
+        url=$(jq -r '.status.url // empty' <<< "$res_json")
+        if [[ -z "$url" ]]; then
+            echo_error "InferenceService $name has no .status.url yet (is it Ready?)."
+            exit 1
+        fi
+        url="${url%/}"
+        local models_json
+        models_json=$(curl -sk "${url}/v1/models" 2>/dev/null || true)
+        model_id=$(jq -r '.data[0].id // empty' <<< "$models_json" 2>/dev/null || true)
+        [[ -z "$model_id" ]] && model_id="$name"
+        ctx=$(_max_model_len_from_args <<< "$res_json")
+        if [[ -z "$ctx" ]]; then
+            ctx=$(jq -r '.data[0].max_model_len // empty' <<< "$models_json" 2>/dev/null || true)
+        fi
+    fi
+
+    # OLSConfig's contextWindowSize defaults to something larger than most models support, and the prompt
+    # plus MCP tool definitions need room: refuse models below the minimum.
+    if [[ -z "$ctx" ]]; then
+        echo_warn "Could not determine the model context length; assuming $OLS_MIN_CONTEXT."
+        ctx="$OLS_MIN_CONTEXT"
+    fi
+    if [[ "$ctx" -lt "$OLS_MIN_CONTEXT" ]]; then
+        echo_error "Model $name has a context length of $ctx (< $OLS_MIN_CONTEXT). Lightspeed + MCP tools need at least $OLS_MIN_CONTEXT."
+        echo_error "Pick another model with --model/--model-ns (e.g. the MaaS gpt-oss-20b)."
         exit 1
     fi
-
-    # `oc run --rm` appends `pod "<name>" deleted` directly onto stdout with no
-    # separating newline, which corrupts a naive json.load() ("Extra data").
-    # raw_decode() parses just the first JSON value and ignores the rest.
-    local parse_models_json='
-import json, sys
-data = sys.stdin.read()
-try:
-    obj, _ = json.JSONDecoder().raw_decode(data)
-    print(obj["data"][0][sys.argv[1]])
-except Exception:
-    sys.exit(1)
-'
-
-    # Query model name from vLLM /v1/models endpoint (skipped if already resolved above)
-    if [[ -z "$model_id" ]]; then
-        model_id=$(echo "$models_json" | python3 -c "$parse_models_json" id 2>/dev/null || echo "$isvc_name")
-    fi
-
-    # vLLM's /v1/models response includes the real max_model_len -- OLSConfig's
-    # contextWindowSize defaults to something larger than most models actually
-    # support if left unset, which makes every request (prompt + MCP tool
-    # definitions + conversation history) silently exceed what vLLM will
-    # accept: "[LLM Backend] The request exceeds the model's token limit".
-    # Fall back to a conservative 4096 if detection fails for any reason.
-    OLS_CONTEXT_WINDOW_SIZE=$(echo "$models_json" | python3 -c "$parse_models_json" max_model_len 2>/dev/null || echo "4096")
+    OLS_CONTEXT_WINDOW_SIZE="$ctx"
     export OLS_CONTEXT_WINDOW_SIZE
 
+    OLS_MODEL_KIND="$kind"
+    OLS_MODEL_NS="$ns"
     export OLS_MODEL_NAME="$model_id"
-    export OLS_MODEL_URL="${isvc_url}/v1"
-    export OLS_PROVIDER_NAME="${isvc_name}"
+    export OLS_MODEL_URL="${url}/v1"
+    export OLS_PROVIDER_NAME="${name}"
     export OLS_CREDENTIALS_SECRET="ols-model-credentials"
 
-    echo_success "Using model: $OLS_MODEL_NAME ($OLS_MODEL_URL), context window: $OLS_CONTEXT_WINDOW_SIZE"
+    echo_success "Using model: $OLS_MODEL_NAME ($OLS_MODEL_URL, $kind $ns/$name), context window: $OLS_CONTEXT_WINDOW_SIZE"
 }
 
 setup_namespace() {
@@ -143,8 +213,19 @@ setup_namespace() {
 setup_credentials() {
     echo_info "Creating credentials secret for Lightspeed..."
 
+    if [[ "$OLS_MODEL_KIND" == "llmisvc" ]]; then
+        # MaaS-served model: the provider credential is the MaaS API key minted in detect_model
+        oc create secret generic "$OLS_CREDENTIALS_SECRET" \
+            -n openshift-lightspeed \
+            --from-literal="apitoken=${OLS_API_KEY}" \
+            --dry-run=client -o yaml | oc apply -f -
+        echo_success "Credentials secret created (MaaS API key, subscription $OLS_MAAS_SUBSCRIPTION, expires in $OLS_MAAS_KEY_EXPIRES)"
+        return
+    fi
+
     local auth_enabled
-    auth_enabled=$(oc get inferenceservice "$OLS_PROVIDER_NAME" --all-namespaces -o jsonpath='{.items[0].metadata.annotations.security\.opendatahub\.io/enable-auth}' 2>/dev/null || echo "false")
+    auth_enabled=$(oc get inferenceservice "$OLS_PROVIDER_NAME" -n "$OLS_MODEL_NS" -o jsonpath='{.metadata.annotations.security\.opendatahub\.io/enable-auth}' 2>/dev/null || echo "false")
+    [[ -z "$auth_enabled" ]] && auth_enabled="false"
 
     if [[ "$auth_enabled" == "false" ]]; then
         oc create secret generic "$OLS_CREDENTIALS_SECRET" \
@@ -182,16 +263,26 @@ deploy_olsconfig() {
     echo_info "Deploying OLSConfig..."
 
     export MCP_SERVER_NAMESPACE MCP_SERVER_NAME
-    local _vars='${OLS_PROVIDER_NAME} ${OLS_MODEL_URL} ${OLS_CREDENTIALS_SECRET} ${OLS_MODEL_NAME} ${OLS_CONTEXT_WINDOW_SIZE} ${MCP_SERVER_NAME} ${MCP_SERVER_NAMESPACE}'
+    # Built-in read-only OpenShift MCP tools unless the custom write-capable server is used
     if [[ "${MCP_SERVER_ENABLED:-false}" == "true" ]]; then
-        envsubst "$_vars" < "$SCRIPT_DIR/manifests/olsconfig.yaml" | oc apply -f -
+        export OLS_INTROSPECTION=false
     else
-        # Deploy without custom MCP server (strip the fields with jq; no PyYAML needed)
-        envsubst "$_vars" < "$SCRIPT_DIR/manifests/olsconfig.yaml" | \
-            oc create --dry-run=client -o json -f - | \
-            jq 'del(.spec.mcpServers, .spec.featureGates)' | \
-            oc apply -f -
+        export OLS_INTROSPECTION=true
+        echo_info "Using the built-in read-only OpenShift MCP tools (introspection)"
     fi
+    # Small-context models need a tight tool budget; large ones must not have it
+    local budget_filter='.'
+    if [[ "${OLS_CONTEXT_WINDOW_SIZE:-0}" -lt 32768 ]]; then
+        budget_filter='.spec.llm.providers[0].models[0].parameters.toolBudgetRatio = 0.1'
+    fi
+    local mcp_filter='.'
+    [[ "${MCP_SERVER_ENABLED:-false}" == "true" ]] || mcp_filter='del(.spec.mcpServers)'
+    local _vars='${OLS_PROVIDER_NAME} ${OLS_MODEL_URL} ${OLS_CREDENTIALS_SECRET} ${OLS_MODEL_NAME} ${OLS_CONTEXT_WINDOW_SIZE} ${MCP_SERVER_NAME} ${MCP_SERVER_NAMESPACE} ${OLS_INTROSPECTION}'
+    # Render, then adjust with jq (no PyYAML needed)
+    envsubst "$_vars" < "$SCRIPT_DIR/manifests/olsconfig.yaml" | \
+        oc create --dry-run=client -o json -f - | \
+        jq "${mcp_filter} | ${budget_filter}" | \
+        oc apply -f -
 
     echo_info "Waiting for Lightspeed to become ready..."
     local retries=0
@@ -270,12 +361,28 @@ cleanup() {
     oc delete olsconfig cluster --ignore-not-found
     oc delete secret "$OLS_CREDENTIALS_SECRET" -n openshift-lightspeed --ignore-not-found 2>/dev/null
     echo_success "Cleanup complete"
+    echo_info "The Lightspeed operator was left installed (it may be used by others). To uninstall it:"
+    echo "    oc delete subscription lightspeed-operator -n openshift-lightspeed"
+    echo "    oc delete csv -n openshift-lightspeed -l operators.coreos.com/lightspeed-operator.openshift-lightspeed"
+    echo "    oc delete namespace openshift-lightspeed"
 }
 
 # --- Main ---
+CMD=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --model) OLS_MODEL_ARG="${2:?--model needs a value}"; shift 2 ;;
+        --model-ns) OLS_MODEL_NS_ARG="${2:?--model-ns needs a value}"; shift 2 ;;
+        --maas-subscription) OLS_MAAS_SUBSCRIPTION="${2:?--maas-subscription needs a value}"; shift 2 ;;
+        -h|--help) CMD="help"; shift ;;
+        -*) echo_error "Unknown option: $1"; exit 1 ;;
+        *) CMD="$1"; shift ;;
+    esac
+done
+
 print_banner
 
-case "${1:-deploy}" in
+case "${CMD:-deploy}" in
     deploy)
         check_prerequisites
         detect_model
@@ -300,8 +407,12 @@ case "${1:-deploy}" in
     cleanup)
         cleanup
         ;;
-    *)
-        echo "Usage: $0 {deploy|broken-app|fix|cleanup}"
+    help|*)
+        echo "Usage: $0 {deploy|broken-app|fix|cleanup} [--model NAME] [--model-ns NS] [--maas-subscription NAME]"
+        echo ""
+        echo "  --model NAME / --model-ns NS   Use this model instead of auto-detecting (MaaS LLMInferenceService preferred)"
+        echo "  --maas-subscription NAME       MaaS subscription for the API key (default: gpt-oss-20b-premium)"
+        echo "  The Lightspeed operator is installed automatically if missing (adds a console plugin for all users)."
         echo ""
         echo "  deploy     - Full setup (Lightspeed + MCP + broken app)"
         echo "  broken-app - Deploy only the broken app (assumes Lightspeed is configured)"
