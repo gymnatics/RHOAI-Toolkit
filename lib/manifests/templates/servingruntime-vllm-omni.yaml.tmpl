@@ -1,9 +1,10 @@
 # vLLM-Omni ServingRuntime for RHOAI Dashboard (Multimodal: FLUX, SD3, Audio)
-# Usage: export NAME=vllm-omni VERSION=v0.18.0 && envsubst < servingruntime-vllm-omni.yaml.tmpl | oc apply -f -
+# Usage: source lib/functions/vllm-image.sh; rhoai_vllm_community_or_bundled omni_cuda RHOAI_VLLM_COMMUNITY_OMNI
+#        export NAME=vllm-omni DISPLAY="vLLM-Omni" SHM_SIZE=12Gi && envsubst < servingruntime-vllm-omni.yaml.tmpl | oc apply -f -
 #
 # Variables:
 #   NAME       - Runtime name (e.g., vllm-omni)
-#   VERSION    - vLLM-Omni version tag (e.g., v0.18.0)
+#   VLLM_IMAGE - vLLM-Omni image (RHOAI-bundled, or vllm/vllm-omni:<tag> for a pinned version)
 #   DISPLAY    - Display name in RHOAI dashboard
 #   SHM_SIZE   - Shared memory size (default: 12Gi)
 #
@@ -25,7 +26,7 @@ spec:
     prometheus.io/port: "8080"
   containers:
     - name: kserve-container
-      image: vllm/vllm-omni:${VERSION}
+      image: '${VLLM_IMAGE}'
       command:
         - vllm
       args:

@@ -1,10 +1,12 @@
-# Red Hat vLLM (RHAIIS) ServingRuntime for RHOAI Dashboard
+# Red Hat vLLM (RHOAI-bundled) ServingRuntime for RHOAI Dashboard
 # This is the officially supported Red Hat image for vLLM inference.
-# Usage: export NAME=vllm-rhaiis VERSION=3.2.5 && envsubst < servingruntime-vllm-redhat.yaml.tmpl | oc apply -f -
+# Usage: source lib/functions/vllm-image.sh; rhoai_vllm_prepare_render cuda
+#        export NAME=vllm-rhaiis DISPLAY="$VLLM_RUNTIME_DISPLAY_NAME" SHM_SIZE=2Gi && envsubst < servingruntime-vllm-redhat.yaml.tmpl | oc apply -f -
 #
 # Variables:
 #   NAME       - Runtime name (e.g., vllm-rhaiis)
-#   VERSION    - RHAIIS image tag (e.g., 3.3)
+#   VLLM_IMAGE, VLLM_TEMPLATE_NAME, VLLM_TEMPLATE_DISPLAY_NAME, VLLM_RUNTIME_VERSION
+#              - set by rhoai_vllm_prepare_render (lib/functions/vllm-image.sh)
 #   DISPLAY    - Display name in RHOAI dashboard
 #   SHM_SIZE   - Shared memory size (default: 2Gi)
 #
@@ -16,8 +18,9 @@ metadata:
     opendatahub.io/apiProtocol: REST
     opendatahub.io/serving-runtime-scope: global
     opendatahub.io/recommended-accelerators: '["nvidia.com/gpu"]'
-    opendatahub.io/template-display-name: "${DISPLAY}"
-    opendatahub.io/template-name: rhaiis-cuda-runtime
+    opendatahub.io/runtime-version: "${VLLM_RUNTIME_VERSION}"
+    opendatahub.io/template-display-name: "${VLLM_TEMPLATE_DISPLAY_NAME}"
+    opendatahub.io/template-name: "${VLLM_TEMPLATE_NAME}"
     openshift.io/display-name: "${DISPLAY}"
   labels:
     opendatahub.io/dashboard: "true"
@@ -27,7 +30,7 @@ spec:
     prometheus.io/port: "8080"
   containers:
     - name: kserve-container
-      image: registry.redhat.io/rhaiis/vllm-cuda-rhel9:${VERSION}
+      image: '${VLLM_IMAGE}'
       command:
         - python
         - -m

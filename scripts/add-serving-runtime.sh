@@ -11,7 +11,7 @@
 # Runtime Catalog:
 #   vllm-community  - Community vLLM (vllm/vllm-openai)
 #   vllm-omni       - vLLM-Omni multimodal (FLUX, SD3, audio)
-#   vllm-redhat     - Red Hat vLLM (RHAIIS, registry.redhat.io)
+#   vllm-redhat     - Red Hat vLLM (RHOAI-bundled image, registry.redhat.io)
 #   custom          - Custom image and args
 #
 # Usage:
@@ -30,6 +30,7 @@ BASE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TEMPLATES_DIR="$BASE_DIR/lib/manifests/templates"
 
 # Source utilities
+source "$BASE_DIR/lib/functions/vllm-image.sh"
 if [ -f "$BASE_DIR/lib/utils/colors.sh" ]; then
     source "$BASE_DIR/lib/utils/colors.sh"
 else
@@ -49,8 +50,8 @@ fi
 
 CATALOG_ENTRIES=(
     "vllm-community|vllm-community|vllm/vllm-openai|vLLM Community|servingruntime-vllm-community.yaml.tmpl|Community vLLM for text LLMs (Qwen, Llama, Mistral, etc.)|v0.18.0|12Gi"
-    "vllm-omni|vllm-omni|vllm/vllm-omni|vLLM-Omni (Multimodal)|servingruntime-vllm-omni.yaml.tmpl|Multimodal inference: image gen (FLUX, SD3), audio, video|v0.18.0|12Gi"
-    "vllm-redhat|vllm-rhaiis|registry.redhat.io/rhaiis/vllm-cuda-rhel9|Red Hat vLLM (RHAIIS)|servingruntime-vllm-redhat.yaml.tmpl|Official Red Hat supported vLLM image|3.3|2Gi"
+    "vllm-omni|vllm-omni|vllm/vllm-omni|vLLM-Omni (Multimodal)|servingruntime-vllm-omni.yaml.tmpl|Multimodal inference: image gen (FLUX, SD3), audio, video||12Gi"
+    "vllm-redhat|vllm-rhaiis|rhoai-bundled|Red Hat vLLM (RHOAI-bundled)|servingruntime-vllm-redhat.yaml.tmpl|Official Red Hat supported vLLM image (the image shipped with RHOAI)||2Gi"
 )
 
 catalog_field() {
@@ -102,11 +103,15 @@ Runtime Selection:
   --preset PRESET     Use a catalog preset:
                         vllm-community  Community vLLM (text LLMs)
                         vllm-omni       vLLM-Omni (multimodal: FLUX, SD3, audio)
-                        vllm-redhat     Red Hat vLLM (RHAIIS, supported)
+                        vllm-redhat     Red Hat vLLM (RHOAI-bundled image, supported)
   --image IMAGE       Custom container image (e.g., vllm/vllm-openai:v0.20.0)
 
 Configuration:
-  --version VERSION   Image version tag (e.g., v0.18.0, latest, 3.2.5)
+  --version VERSION   Image version tag (e.g., v0.18.0, latest). For vllm-redhat the
+                      default is the image bundled with RHOAI; for vllm-omni the default
+                      is the RHOAI-bundled image (community vllm/vllm-omni:<VERSION> when
+                      --version is given); --version X uses
+                      registry.redhat.io/rhaii/vllm-cuda-rhel9:<VERSION>
   --name NAME         Runtime name (k8s metadata.name)
   --display-name TXT  Display name in RHOAI dashboard
   --shm-size SIZE     Shared memory size (default varies by runtime)
@@ -208,7 +213,7 @@ resolve_runtime_config() {
         # Append version to default display name
         local base_display
         base_display=$(catalog_get "$catalog_key" 4)
-        if [ "$DISPLAY_NAME" = "$base_display" ]; then
+        if [ "$DISPLAY_NAME" = "$base_display" ] && [ -n "$VLLM_VERSION" ]; then
             DISPLAY_NAME="${DISPLAY_NAME} ${VLLM_VERSION}"
         fi
     fi
@@ -216,7 +221,9 @@ resolve_runtime_config() {
     RUNTIME_NAME="${RUNTIME_NAME:-custom-runtime}"
     DISPLAY_NAME="${DISPLAY_NAME:-Custom ServingRuntime}"
     SHM_SIZE="${SHM_SIZE:-12Gi}"
-    VLLM_VERSION="${VLLM_VERSION:-latest}"
+    if [ "$catalog_key" != "vllm-redhat" ] && [ "$catalog_key" != "vllm-omni" ]; then
+        VLLM_VERSION="${VLLM_VERSION:-latest}"
+    fi
 }
 
 generate_yaml() {
@@ -230,11 +237,27 @@ generate_yaml() {
     fi
 
     if [ -n "$tmpl_file" ] && [ -f "$tmpl_file" ]; then
+        if [ "$catalog_key" = "vllm-redhat" ]; then
+            if [ -z "$VLLM_VERSION" ]; then
+                rhoai_vllm_prepare_render cuda
+            else
+                resolve_rhoai_vllm_runtime_labels cuda >/dev/null 2>&1
+                export VLLM_IMAGE="registry.redhat.io/rhaii/vllm-cuda-rhel9:${VLLM_VERSION}"
+                export VLLM_RUNTIME_VERSION=""
+            fi
+        fi
+        if [ "$catalog_key" = "vllm-omni" ]; then
+            if [ -z "$VLLM_VERSION" ]; then
+                rhoai_vllm_community_or_bundled omni_cuda RHOAI_VLLM_COMMUNITY_OMNI
+            else
+                export VLLM_IMAGE="vllm/vllm-omni:${VLLM_VERSION}"
+            fi
+        fi
         NAME="$RUNTIME_NAME" \
         VERSION="$VLLM_VERSION" \
         DISPLAY="$DISPLAY_NAME" \
         SHM_SIZE="$SHM_SIZE" \
-        envsubst '${NAME} ${VERSION} ${DISPLAY} ${SHM_SIZE}' < "$tmpl_file" | grep -v '^#'
+        envsubst '${NAME} ${VERSION} ${DISPLAY} ${SHM_SIZE} ${VLLM_IMAGE} ${VLLM_TEMPLATE_NAME} ${VLLM_TEMPLATE_DISPLAY_NAME} ${VLLM_RUNTIME_DISPLAY_NAME} ${VLLM_RUNTIME_VERSION}' < "$tmpl_file" | grep -v '^#'
     elif [ -n "$CUSTOM_IMAGE" ]; then
         generate_custom_yaml
     else
@@ -265,7 +288,15 @@ do_apply() {
     elif [ "$catalog_key" != "custom" ] && [ -n "$catalog_key" ]; then
         local img
         img=$(catalog_get "$catalog_key" 3)
-        print_info "Image:        ${img}:$VLLM_VERSION"
+        if [ "$catalog_key" = "vllm-redhat" ] && [ -z "$VLLM_VERSION" ]; then
+            print_info "Image:        $(get_rhoai_vllm_image cuda)"
+        elif [ "$catalog_key" = "vllm-redhat" ]; then
+            print_info "Image:        registry.redhat.io/rhaii/vllm-cuda-rhel9:$VLLM_VERSION"
+        elif [ "$catalog_key" = "vllm-omni" ] && [ -z "$VLLM_VERSION" ]; then
+            print_info "Image:        RHOAI-bundled vLLM-Omni image when available, else community $(_vllm_default_value RHOAI_VLLM_COMMUNITY_OMNI)"
+        else
+            print_info "Image:        ${img}:$VLLM_VERSION"
+        fi
     fi
     echo ""
 

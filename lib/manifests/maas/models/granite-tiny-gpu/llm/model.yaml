@@ -11,13 +11,14 @@ kind: LLMInferenceService
 metadata:
   name: granite-tiny-gpu
   annotations:
+    rhoai-toolkit/vllm-accelerator: cuda
     opendatahub.io/hardware-profile-name: gpu-profile
     opendatahub.io/hardware-profile-namespace: redhat-ods-applications
   # Namespace set by kustomization.yaml `namespace:` transformer (default: llm).
 spec:
   model:
     name: RedHatAI/granite-4.0-h-tiny-FP8-dynamic
-    uri: oci://registry.redhat.io/rhelai1/modelcar-granite-4-0-h-tiny-fp8-dynamic:1.5
+    uri: oci://registry.redhat.io/rhai/modelcar-granite-4-0-h-tiny-fp8-dynamic:3.0
   replicas: 1
   router:
     route: {}
@@ -45,7 +46,7 @@ spec:
                   values: ["7"]
     containers:
       - name: main
-        image: registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.3.0
+        # image: supplied by RHOAI LLMInferenceServiceConfig (override: RHOAI_VLLM_IMAGE[_CUDA])
         args:
           - "--max-model-len=8192"
         resources:

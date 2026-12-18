@@ -9,6 +9,7 @@ kind: LLMInferenceService
 metadata:
   name: gpt-oss-20b
   annotations:
+    rhoai-toolkit/vllm-accelerator: cuda
     opendatahub.io/hardware-profile-name: gpu-profile
     opendatahub.io/hardware-profile-namespace: redhat-ods-applications
   # Namespace set by kustomization.yaml `namespace:` transformer (default: llm).
@@ -33,7 +34,7 @@ spec:
         effect: NoSchedule
     containers:
       - name: main
-        image: registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:dd52343af134f3cd55b95c699e4ce8a7fe3cdf5ceb7d4117259c8aa34603e35d  # vLLM image bundled with RHOAI 3.6.0 (rhods-operator relatedImages rhaii_vllm_cuda_image)
+        # image: supplied by RHOAI LLMInferenceServiceConfig (override: RHOAI_VLLM_IMAGE[_CUDA])
         # Tool calling (needed by OpenShift Lightspeed MCP tools); gpt-oss uses the "openai" parser.
         args:
           - "--enable-auto-tool-choice"

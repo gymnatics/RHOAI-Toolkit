@@ -154,10 +154,13 @@ export NAME NAMESPACE HW_PROFILE_NAME HW_PROFILE_NS HW_PROFILE_RV MODEL_PATH DEF
 # Create ServingRuntime
 print_step "Creating ServingRuntime (${RUNTIME})..."
 
+source "$BASE_DIR/lib/functions/vllm-image.sh"
 if [ "$RUNTIME" = "omni" ]; then
-    envsubst '${NAME}' < "$MANIFEST_DIR/servingruntime-vllm-omni.yaml.tmpl" | oc apply -n ${NAMESPACE} -f -
+    rhoai_vllm_community_or_bundled omni_cuda RHOAI_VLLM_COMMUNITY_OMNI
+    envsubst '${NAME} ${VLLM_IMAGE}' < "$MANIFEST_DIR/servingruntime-vllm-omni.yaml.tmpl" | oc apply -n ${NAMESPACE} -f -
 else
-    envsubst '${NAME}' < "$MANIFEST_DIR/servingruntime-vllm-default.yaml.tmpl" | oc apply -n ${NAMESPACE} -f -
+    rhoai_vllm_prepare_render cuda
+    envsubst '${NAME} ${VLLM_IMAGE} ${VLLM_TEMPLATE_NAME} ${VLLM_TEMPLATE_DISPLAY_NAME} ${VLLM_RUNTIME_DISPLAY_NAME} ${VLLM_RUNTIME_VERSION}' < "$MANIFEST_DIR/servingruntime-vllm-default.yaml.tmpl" | oc apply -n ${NAMESPACE} -f -
 fi
 
 # Create InferenceService based on mode

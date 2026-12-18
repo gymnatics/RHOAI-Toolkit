@@ -26,6 +26,13 @@ metadata:
     rhoai-toolkit/tokenizer-hf-id: Qwen/Qwen3-8B
 spec:
   predictor:
+    # GPU-safe rollout: with a single GPU node a default surge pod cannot schedule, so the
+    # old pod would never terminate. Terminate the old pod first (maxSurge 0).
+    deploymentStrategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxSurge: 0
+        maxUnavailable: 1
     tolerations:
       - key: nvidia.com/gpu
         operator: Exists

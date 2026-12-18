@@ -199,6 +199,8 @@ expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator-probe" PASS
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/simulator-hwprofile" INFO
 expect "$WORK/serving.tsv" serving "llmisvc:maas-models/hwp-partial-hwprofile" WARN
 expect "$WORK/serving.tsv" serving "isvc:maas-models/bge-m3" INFO
+expect "$WORK/serving.tsv" serving "vllm-image:maas-models/vllm-ok-predictor-0" PASS
+expect "$WORK/serving.tsv" serving "vllm-image:maas-models/vllm-drift-predictor-0" WARN
 
 run demos check-demos.sh
 expect "$WORK/demos.tsv" demo:open-webui-demo deploy:open-webui PASS

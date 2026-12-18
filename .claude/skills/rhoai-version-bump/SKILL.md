@@ -73,6 +73,7 @@ Write progress to a run log: `docs/test-reports/rhoai-<target>-<YYYY-MM-DD>.md`,
      - Add a new DSC manifest or overlay, and new dashboard config, RHCL operator and channel manifests.
    - **Removals:** every code path that writes a removed field or API gets a version gate.
    - **Pins:** image, modelcar and channel bumps, in `lib/versions/images.env` if it exists.
+   - **vLLM image defaults:** on the target cluster run `source lib/functions/vllm-image.sh; print_rhoai_vllm_defaults` and refresh `lib/manifests/defaults/vllm-images.conf` (the RHOAI-bundled vLLM images, `RHOAI_VLLM_DEFAULT_*`, and the RHOAI version in its header comment). Re-check the community fallbacks (`RHOAI_VLLM_COMMUNITY_GEMMA4`, `RHOAI_VLLM_COMMUNITY_OMNI`) and the template-name map in `lib/functions/vllm-image.sh`. The drift guard in `tests/test-lib-regressions.sh` fails if any digest elsewhere differs from this file.
    - **Demos:** demo changes for API or flag changes.
    - **toolkit-ops checks:** re-verify `reference/expected-state.md` against the Phase 1 digest; add the target's case in `$OPS/check-platform.sh` (DSC manifest `datasciencecluster-v3-<XY>.yaml`, the lifecycle `case` that currently WARNs "no support yet", operator channels); extend version gates in `check-*.sh` and the `rhoai>=X.Y` conditions in `demo-specs.conf` / `notebook-specs.conf`; add fixtures for new rules in `tests/make-fixture.py`.
    - **Verification:** the static tests from Phase 4 as verification commands.

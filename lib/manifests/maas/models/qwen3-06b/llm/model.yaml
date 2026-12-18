@@ -15,6 +15,7 @@ kind: LLMInferenceService
 metadata:
   name: qwen3-06b
   annotations:
+    rhoai-toolkit/vllm-accelerator: cpu
     opendatahub.io/hardware-profile-name: default-profile
     opendatahub.io/hardware-profile-namespace: redhat-ods-applications
   # Namespace is set by the kustomization.yaml `namespace:` transformer (default: llm).
@@ -32,9 +33,12 @@ spec:
   template:
     containers:
       - name: main
-        image: registry.redhat.io/rhaiis/vllm-cpu-rhel9:3.3.0
+        image: registry.redhat.io/rhaii/vllm-cpu-rhel9@sha256:599229f81c2b56aa23c6cff4f5e1e0fbf865f5343fa608ab6ba4ea672041e979
         args:
           - "--max-model-len=2048"
+          # vLLM >= 0.31 CPU backend: fraction of the container memory limit to reserve
+          # (default 0.92 fails the startup check once the model is loaded).
+          - "--gpu-memory-utilization=0.5"
         resources:
           requests:
             cpu: "4"

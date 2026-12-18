@@ -709,8 +709,8 @@ expect "envsubst variable lists of edited callers include \${HW_PROFILE_RV}" "$(
 HWP_RENDER_BAD=""
 for f in demo/autorag-demo/manifests/bge-m3-embedding.yaml demo/university-safeguard-demo/manifests/hap-detector-inferenceservice.yaml \
          lib/manifests/guardrails/internal-model-llmisvc.yaml lib/manifests/model-deploy-tools/qwen3-4b-tools-llmisvc.yaml.tmpl; do
-    out=$(NAMESPACE=t-ns HW_PROFILE_RV=42 envsubst '${NAMESPACE} ${HW_PROFILE_RV}' < "$ROOT_DIR/$f")
-    printf '%s' "$out" | grep -q 'hardware-profile-resource-version: "42"' && ! printf '%s' "$out" | grep -qF '${HW_PROFILE_RV}' || HWP_RENDER_BAD="$HWP_RENDER_BAD $f"
+    out=$(NAMESPACE=t-ns HW_PROFILE_RV=42 VLLM_IMAGE=example.invalid/vllm-cpu:test envsubst '${NAMESPACE} ${HW_PROFILE_RV} ${VLLM_IMAGE}' < "$ROOT_DIR/$f")
+    printf '%s' "$out" | grep -q 'hardware-profile-resource-version: "42"' && ! printf '%s' "$out" | grep -qF '${HW_PROFILE_RV}' && ! printf '%s' "$out" | grep -qF '${VLLM_IMAGE}' || HWP_RENDER_BAD="$HWP_RENDER_BAD $f"
 done
 expect "templated models render the resource-version annotation" "$([ -z "$HWP_RENDER_BAD" ]; echo $?)" "bad:$HWP_RENDER_BAD"
 
@@ -883,6 +883,200 @@ for f in lib/functions/dcgm-exporter.sh scripts/fix-dcgm-exporter-metrics.sh lib
 done
 run /bin/bash "$ROOT_DIR/scripts/fix-dcgm-exporter-metrics.sh" -h
 expect "dcgm scripts: bash -n clean, -h lists --revert --status --dry-run" "$([ -z "$SYN_BAD" ] && [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q -- '--revert' && printf '%s' "$OUT" | grep -q -- '--status' && printf '%s' "$OUT" | grep -q -- '--dry-run'; echo $?)" "bad:$SYN_BAD rc=$RC"
+
+################################################################################
+echo "== TRK-121: vLLM image resolver =="
+mkdir -p "$WORK/bin-vllm"
+cat > "$WORK/bin-vllm/oc" <<'STUBEOF'
+#!/bin/bash
+S="$STUB_STATE"
+printf '%s\n' "$*" >> "$STUB_LOG"
+[ -f "$S/oc-fail" ] && exit 1
+case "$1 $2" in
+    "get csv") cat "$S/vllm-csv.json" 2>/dev/null; exit 0 ;;
+    "get template") f="$S/tpl-$3.json"; if [ -f "$f" ]; then cat "$f"; exit 0; fi; exit 1 ;;
+esac
+if [ "$1" = "apply" ]; then cat > "$S/applied.yaml"; fi
+exit 0
+STUBEOF
+chmod +x "$WORK/bin-vllm/oc"
+
+VLLM_LIB="source '$ROOT_DIR/lib/functions/vllm-image.sh'"
+VLLM_DEFS="$ROOT_DIR/lib/manifests/defaults/vllm-images.conf"
+vllm_default() { grep "^$1=" "$VLLM_DEFS" | head -n 1 | cut -d= -f2-; }
+# csv_state <phase> <related images as 'name=image' lines...> -> one CSV
+vllm_csv() {  # <csv name> <phase> <name=image>...
+    local cname="$1" phase="$2"; shift 2
+    printf '%s\n' "$@" | jq -R 'select(length>0) | split("=") | {name: .[0], image: (.[1:] | join("="))}' | \
+        jq -s --arg n "$cname" --arg p "$phase" '{metadata:{name:$n},status:{phase:$p},spec:{relatedImages:.}}'
+}
+vllm_csv_file() { jq -s '{items: .}' > "$WORK/state/vllm-csv.json"; }
+vllm_tpl() {  # <template name> <image> <tpl display> <rt display> <rt version>
+    jq -n --arg i "$2" --arg td "$3" --arg rd "$4" --arg rv "$5" \
+        '{metadata:{annotations:{"openshift.io/display-name":$td}},objects:[{metadata:{annotations:{"openshift.io/display-name":$rd,"opendatahub.io/runtime-version":$rv}},spec:{containers:[{image:$i}]}}]}' \
+        > "$WORK/state/tpl-$1.json"
+}
+vllm_res() {  # <accel> [variant]; prints "<image>|<source>"
+    env -u RHOAI_VLLM_IMAGE -u RHOAI_VLLM_IMAGE_CUDA -u RHOAI_VLLM_IMAGE_CPU PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; resolve_rhoai_vllm_image $1 $2 >/dev/null 2>&1; echo \"\$RHOAI_VLLM_RESOLVED_IMAGE|\$RHOAI_VLLM_IMAGE_SOURCE\"" 2>/dev/null
+}
+
+# 1: rhaii_ key in the Succeeded CSV
+reset_state
+vllm_csv rhods-operator.3.6.0 Succeeded rhaii_vllm_cuda_image=example.invalid/rhaii/vllm-cuda-rhel9@sha256:aaa | vllm_csv_file
+expect "vllm resolver: rhaii_vllm_cuda_image in CSV -> csv source" "$([ "$(vllm_res cuda)" = "example.invalid/rhaii/vllm-cuda-rhel9@sha256:aaa|csv" ]; echo $?)" "$(vllm_res cuda)"
+
+# 2: RHOAI 3.5 key naming
+reset_state
+vllm_csv rhods-operator.3.5.0 Succeeded rhaiis_vllm_cuda_image=example.invalid/rhaiis/vllm-cuda-rhel9@sha256:bbb | vllm_csv_file
+expect "vllm resolver: 3.5 key rhaiis_vllm_cuda_image -> csv source" "$([ "$(vllm_res cuda)" = "example.invalid/rhaiis/vllm-cuda-rhel9@sha256:bbb|csv" ]; echo $?)" "$(vllm_res cuda)"
+
+# 3: unknown key name, image path match
+reset_state
+vllm_csv rhods-operator.3.6.0 Succeeded odd_cuda_key=example.invalid/x/vllm-cuda-rhel9@sha256:ccc | vllm_csv_file
+expect "vllm resolver: unknown key, image path /vllm-cuda-rhel9@ matches" "$([ "$(vllm_res cuda)" = "example.invalid/x/vllm-cuda-rhel9@sha256:ccc|csv" ]; echo $?)" "$(vllm_res cuda)"
+
+# 4: fast_1 variant key is not picked for the plain request
+reset_state
+vllm_csv rhods-operator.3.6.0 Succeeded rhaii_vllm_cuda_fast_1_image=example.invalid/fast/vllm-cuda-rhel9@sha256:f1 rhaii_vllm_cuda_image=example.invalid/rhaii/vllm-cuda-rhel9@sha256:aaa | vllm_csv_file
+expect "vllm resolver: fast_1 key not picked for plain cuda" "$([ "$(vllm_res cuda)" = "example.invalid/rhaii/vllm-cuda-rhel9@sha256:aaa|csv" ]; echo $?)" "$(vllm_res cuda)"
+
+# 5: two CSVs (Replacing + Succeeded) -> Succeeded wins
+reset_state
+{ vllm_csv rhods-operator.3.5.0 Replacing rhaii_vllm_cuda_image=example.invalid/old/vllm-cuda-rhel9@sha256:old
+  vllm_csv rhods-operator.3.6.0 Succeeded rhaii_vllm_cuda_image=example.invalid/new/vllm-cuda-rhel9@sha256:new; } | vllm_csv_file
+expect "vllm resolver: Replacing + Succeeded CSVs -> Succeeded image" "$([ "$(vllm_res cuda)" = "example.invalid/new/vllm-cuda-rhel9@sha256:new|csv" ]; echo $?)" "$(vllm_res cuda)"
+
+# 6: no CSV, template present -> template image
+reset_state
+vllm_tpl vllm-cuda-runtime-template example.invalid/tpl/vllm-cuda-rhel9@sha256:ddd "T disp" "R disp" "9.9.9"
+expect "vllm resolver: no CSV, Template -> template source" "$([ "$(vllm_res cuda)" = "example.invalid/tpl/vllm-cuda-rhel9@sha256:ddd|template" ]; echo $?)" "$(vllm_res cuda)"
+
+# 7: neither -> defaults file
+reset_state
+expect "vllm resolver: no CSV, no Template -> env-file default" "$([ "$(vllm_res cuda)" = "$(vllm_default RHOAI_VLLM_DEFAULT_CUDA)|default" ] && [ "$(vllm_res cpu)" = "$(vllm_default RHOAI_VLLM_DEFAULT_CPU)|default" ]; echo $?)" "$(vllm_res cuda)"
+
+# 8: env overrides
+reset_state
+vllm_csv rhods-operator.3.6.0 Succeeded rhaii_vllm_cuda_image=example.invalid/rhaii/vllm-cuda-rhel9@sha256:aaa | vllm_csv_file
+run env -u RHOAI_VLLM_IMAGE_CUDA RHOAI_VLLM_IMAGE_CPU=example.invalid/cpu:1 RHOAI_VLLM_IMAGE=example.invalid/generic:1 PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; resolve_rhoai_vllm_image cpu 2>/dev/null; echo \"\$RHOAI_VLLM_RESOLVED_IMAGE|\$RHOAI_VLLM_IMAGE_SOURCE\"; resolve_rhoai_vllm_image cuda 2>/dev/null; echo \"\$RHOAI_VLLM_RESOLVED_IMAGE|\$RHOAI_VLLM_IMAGE_SOURCE\""
+expect "vllm resolver: RHOAI_VLLM_IMAGE_CPU wins for cpu; RHOAI_VLLM_IMAGE used for cuda" "$([ "$OUT" = "$(printf 'example.invalid/cpu:1|env\nexample.invalid/generic:1|env')" ]; echo $?)" "$OUT"
+run env -u RHOAI_VLLM_IMAGE_CUDA -u RHOAI_VLLM_IMAGE_CPU RHOAI_VLLM_IMAGE=example.invalid/generic:1 PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; resolve_rhoai_vllm_image cpu 2>/dev/null; echo \"\$RHOAI_VLLM_RESOLVED_IMAGE|\$RHOAI_VLLM_IMAGE_SOURCE\""
+expect "vllm resolver: RHOAI_VLLM_IMAGE does not leak into cpu" "$([ "$OUT" = "$(vllm_default RHOAI_VLLM_DEFAULT_CPU)|default" ]; echo $?)" "$OUT"
+
+# 9: get_rhoai_vllm_image prints exactly one line on stdout
+OUT=$(env -u RHOAI_VLLM_IMAGE -u RHOAI_VLLM_IMAGE_CUDA PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; get_rhoai_vllm_image cuda" 2>/dev/null)
+expect "get_rhoai_vllm_image: stdout is exactly one line" "$([ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ] && [ -n "$OUT" ]; echo $?)" "$OUT"
+
+# 10: rc 0 under set -e when oc fails
+reset_state; : > "$WORK/state/oc-fail"
+run env -u RHOAI_VLLM_IMAGE -u RHOAI_VLLM_IMAGE_CUDA PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "set -e; $VLLM_LIB; get_rhoai_vllm_image cuda >/dev/null; resolve_rhoai_vllm_runtime_labels cuda; rhoai_vllm_prepare_render cuda; echo survived"
+expect "vllm resolver: rc 0 and survives set -e when oc exits 1" "$([ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q survived; echo $?)" "rc=$RC $OUT"
+
+# 11: labels from the template, and fallback
+reset_state
+vllm_tpl vllm-cuda-runtime-template example.invalid/tpl/vllm-cuda-rhel9@sha256:ddd "T disp" "R disp" "9.9.9"
+run env PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; resolve_rhoai_vllm_runtime_labels cuda 2>/dev/null; echo \"\$VLLM_TEMPLATE_NAME|\$VLLM_TEMPLATE_DISPLAY_NAME|\$VLLM_RUNTIME_DISPLAY_NAME|\$VLLM_RUNTIME_VERSION\""
+expect "vllm labels: taken from the Template annotations" "$([ "$OUT" = "vllm-cuda-runtime-template|T disp|R disp|9.9.9" ]; echo $?)" "$OUT"
+reset_state
+run env PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; resolve_rhoai_vllm_runtime_labels cuda 2>/dev/null; echo \"\$VLLM_TEMPLATE_NAME|\$VLLM_TEMPLATE_DISPLAY_NAME|\$VLLM_RUNTIME_DISPLAY_NAME|\$VLLM_RUNTIME_VERSION\""
+expect "vllm labels: fallback when no Template" "$([ "$OUT" = "vllm-cuda-runtime-template|Red Hat vLLM (RHOAI-bundled)|Red Hat vLLM (RHOAI-bundled)|" ]; echo $?)" "$OUT"
+
+# 12: community_or_bundled
+reset_state
+run env -u RHOAI_VLLM_IMAGE -u RHOAI_VLLM_IMAGE_CUDA PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; RHOAI_VERSION=3.5.2; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=5; rhoai_vllm_community_or_bundled cuda RHOAI_VLLM_COMMUNITY_GEMMA4 2>/dev/null; echo \"\$VLLM_IMAGE|\$VLLM_RUNTIME_DISPLAY_NAME\""
+expect "vllm community_or_bundled: 3.5 + default source -> community image" "$([ "$OUT" = "$(grep '^RHOAI_VLLM_COMMUNITY_GEMMA4=' "$VLLM_DEFS" | cut -d= -f2-)|vLLM Community Runtime" ]; echo $?)" "$OUT"
+run env -u RHOAI_VLLM_IMAGE -u RHOAI_VLLM_IMAGE_CUDA PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; RHOAI_VERSION=3.6.0; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=6; rhoai_vllm_community_or_bundled cuda RHOAI_VLLM_COMMUNITY_GEMMA4 2>/dev/null; echo \"\$VLLM_IMAGE\""
+expect "vllm community_or_bundled: 3.6.0 -> bundled image" "$([ "$OUT" = "$(vllm_default RHOAI_VLLM_DEFAULT_CUDA)" ]; echo $?)" "$OUT"
+# version mode (gemma4): RHOAI 3.5 CSV lists a cuda image, but gemma4 must stay on the community image
+reset_state
+vllm_csv rhods-operator.3.5.2 Succeeded rhaiis_vllm_cuda_image=example.invalid/rhaiis/vllm-cuda-rhel9@sha256:ccc | vllm_csv_file
+run env -u RHOAI_VLLM_IMAGE -u RHOAI_VLLM_IMAGE_CUDA PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; RHOAI_VERSION=3.5.2; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=5; rhoai_vllm_community_or_bundled cuda RHOAI_VLLM_COMMUNITY_GEMMA4 version 2>/dev/null; echo \"\$VLLM_IMAGE\""
+expect "vllm community_or_bundled version mode: 3.5 + csv source -> community image" "$([ "$OUT" = "$(vllm_default RHOAI_VLLM_COMMUNITY_GEMMA4)" ]; echo $?)" "$OUT"
+run env -u RHOAI_VLLM_IMAGE -u RHOAI_VLLM_IMAGE_CUDA PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; RHOAI_VERSION=3.5.2; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=5; rhoai_vllm_community_or_bundled omni_cuda RHOAI_VLLM_COMMUNITY_OMNI 2>/dev/null; echo \"\$VLLM_IMAGE\""
+expect "vllm community_or_bundled available mode: 3.5 without omni in CSV -> community omni" "$([ "$OUT" = "$(vllm_default RHOAI_VLLM_COMMUNITY_OMNI)" ]; echo $?)" "$OUT"
+run env -u RHOAI_VLLM_IMAGE PATH="$WORK/bin-vllm:$PATH" RHOAI_VLLM_IMAGE_CUDA=example.invalid/pin:1 /bin/bash -c "$VLLM_LIB; RHOAI_VERSION=3.5.2; RHOAI_MAJOR_VERSION=3; RHOAI_MINOR_VERSION=5; rhoai_vllm_community_or_bundled cuda RHOAI_VLLM_COMMUNITY_GEMMA4 version 2>/dev/null; echo \"\$VLLM_IMAGE\""
+expect "vllm community_or_bundled version mode: env override wins on 3.5" "$([ "$OUT" = "example.invalid/pin:1" ]; echo $?)" "$OUT"
+
+# 13: MaaS model manifests + image-override Component (step 4)
+MAAS_M="$ROOT_DIR/lib/manifests/maas/models"
+VLLM_BADIMG=""
+for m in qwen3-8b gemma granite-tiny-gpu gpt-oss-20b; do
+    grep -qE '^[[:space:]]+image:.*vllm' "$MAAS_M/$m/llm/model.yaml" && VLLM_BADIMG="$VLLM_BADIMG $m"
+    grep -q 'rhoai-toolkit/vllm-accelerator: cuda' "$MAAS_M/$m/llm/model.yaml" || VLLM_BADIMG="$VLLM_BADIMG $m(annotation)"
+done
+expect "maas GPU models: no vllm image in model.yaml, accelerator annotation cuda" "$([ -z "$VLLM_BADIMG" ]; echo $?)" "bad:$VLLM_BADIMG"
+expect "maas qwen3-06b: image is the env-file cpu default; simulators carry no accelerator annotation" "$(grep -qF "image: $(vllm_default RHOAI_VLLM_DEFAULT_CPU)" "$MAAS_M/qwen3-06b/llm/model.yaml" && ! grep -q 'vllm-accelerator' "$MAAS_M/simulator/llm/model.yaml" "$MAAS_M/simulator-disconnected/llm/model.yaml"; echo $?)"
+vllm_comp() {  # <model> [env assignments...] -> runs apply_vllm_image_component on a copy, prints kustomization + patch
+    local m="$1"; shift
+    rm -rf "$WORK/vm-$m"; mkdir -p "$WORK/vm-$m"; cp -r "$MAAS_M/$m"/* "$WORK/vm-$m/"
+    run env -u RHOAI_VLLM_IMAGE -u RHOAI_VLLM_IMAGE_CUDA -u RHOAI_VLLM_IMAGE_CPU "$@" PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; apply_vllm_image_component '$WORK/vm-$m' '$WORK/vm-$m/llm/model.yaml'"
+}
+reset_state
+vllm_csv rhods-operator.3.6.0 Succeeded rhaii_vllm_cpu_image=example.invalid/rhaii/vllm-cpu-rhel9@sha256:cpu1 | vllm_csv_file
+vllm_comp qwen3-06b
+expect "maas component: qwen3-06b gets the CSV cpu image via components/vllm-image" "$(grep -q 'components/vllm-image' "$WORK/vm-qwen3-06b/kustomization.yaml" && grep -qF 'value: example.invalid/rhaii/vllm-cpu-rhel9@sha256:cpu1' "$WORK/vm-qwen3-06b/components/vllm-image/image-patch.yaml" && [ ! -f "$WORK/vm-qwen3-06b/components/vllm-image/image-patch.yaml.tmpl" ]; echo $?)" "rc=$RC $OUT"
+vllm_comp qwen3-8b RHOAI_VLLM_IMAGE=example.invalid/pin:1
+expect "maas component: qwen3-8b + RHOAI_VLLM_IMAGE -> override image patched" "$(grep -qF 'value: example.invalid/pin:1' "$WORK/vm-qwen3-8b/components/vllm-image/image-patch.yaml"; echo $?)" "rc=$RC $OUT"
+vllm_comp qwen3-8b
+expect "maas component: qwen3-8b without override -> untouched (image from LLMInferenceServiceConfig)" "$([ ! -d "$WORK/vm-qwen3-8b/components" ] && ! grep -q components "$WORK/vm-qwen3-8b/kustomization.yaml"; echo $?)" "rc=$RC $OUT"
+vllm_comp simulator RHOAI_VLLM_IMAGE=example.invalid/pin:1
+expect "maas component: simulator never receives the component" "$([ ! -d "$WORK/vm-simulator/components" ] && ! grep -q components "$WORK/vm-simulator/kustomization.yaml"; echo $?)" "rc=$RC $OUT"
+KSTZ="$(command -v kustomize 2>/dev/null || true)"
+if [ -n "$KSTZ" ]; then
+    vllm_comp qwen3-8b RHOAI_VLLM_IMAGE=example.invalid/pin:1
+    REND="$(KUBECONFIG=/dev/null "$KSTZ" build "$WORK/vm-qwen3-8b" 2>&1; true)"
+    expect "maas component: kustomize build injects the image into the LLMInferenceService" "$(printf '%s' "$REND" | grep -qE 'image: example.invalid/pin:1$'; echo $?)" "$REND"
+else
+    skip "maas component: kustomize build (kustomize not installed)"
+fi
+
+# 14: lmeval runtime refresh (step 5)
+reset_state
+vllm_csv rhods-operator.3.6.0 Succeeded rhaii_vllm_cuda_image=example.invalid/rhaii/vllm-cuda-rhel9@sha256:aaa | vllm_csv_file
+run env -u RHOAI_VLLM_IMAGE -u RHOAI_VLLM_IMAGE_CUDA PATH="$WORK/bin-vllm:$PATH" /bin/bash -c "$VLLM_LIB; apply_rhoai_vllm_runtime vllm-rhaiis llm cuda"
+expect "lmeval runtime: applied into llm with the CSV image, no delete" "$(grep -q '^apply -n llm -f -' "$STUB_LOG" && grep -qF "image: 'example.invalid/rhaii/vllm-cuda-rhel9@sha256:aaa'" "$WORK/state/applied.yaml" && grep -q 'name: vllm-rhaiis' "$WORK/state/applied.yaml" && ! grep -q 'delete' "$STUB_LOG" && ! grep -q '\${' "$WORK/state/applied.yaml"; echo $?)" "rc=$RC $OUT"
+expect "lmeval deploy.sh: no add-serving-runtime.sh --preset vllm-redhat; uses apply_rhoai_vllm_runtime" "$(! grep -q 'add-serving-runtime.sh --preset vllm-redhat' "$ROOT_DIR/demo/lmeval-demo/deploy.sh" && grep -q 'apply_rhoai_vllm_runtime vllm-rhaiis llm cuda' "$ROOT_DIR/demo/lmeval-demo/deploy.sh"; echo $?)"
+expect "lmeval eval InferenceService: maxSurge 0 rollout strategy" "$(grep -q 'maxSurge: 0' "$ROOT_DIR/demo/lmeval-demo/manifests/eval-inferenceservice.yaml"; echo $?)"
+
+# 15: drift guard (step 7)
+echo "== TRK-121: vLLM image drift guard =="
+# (a) no hardcoded rhaiis/ registry path or vllm-<x>-rhel9:<digit> tag pin outside excluded dirs
+vllm_drift_a() {  # <paths...> -> offending lines
+    grep -rEn --exclude='*.md' --exclude-dir=rhoai-2x --exclude-dir=legacy --exclude=vllm-images.conf \
+        -e 'registry\.redhat\.io/rhaiis/' -e 'vllm-[a-z_-]+-rhel9:[0-9]' "$@" 2>/dev/null | grep -v 'example\.invalid'
+}
+DRIFT_A="$(vllm_drift_a "$ROOT_DIR/lib" "$ROOT_DIR/scripts" "$ROOT_DIR/demo" "$ROOT_DIR/.claude/skills")"
+expect "drift guard (a): no hardcoded rhaiis/ path or vllm-<x>-rhel9:<tag> pin" "$([ -z "$DRIFT_A" ]; echo $?)" "$(printf '%s' "$DRIFT_A" | head -5)"
+# (b) every rhaii/vllm-*-rhel9@sha256 digest outside the env file equals an env-file value
+DRIFT_B=""
+while IFS= read -r hit; do
+    [ -z "$hit" ] && continue
+    img="$(printf '%s' "$hit" | grep -oE 'registry\.redhat\.io/rhaii/vllm-[a-z_-]+-rhel9@sha256:[0-9a-f]+' | head -n 1)"
+    [ -z "$img" ] && continue
+    grep -qxF "$(printf '%s' "$img")" <(cut -d= -f2- "$VLLM_DEFS") || DRIFT_B="$DRIFT_B $hit"
+done <<EOF2
+$(grep -rEn --exclude='*.md' --exclude-dir=rhoai-2x --exclude-dir=legacy --exclude=vllm-images.conf 'rhaii/vllm-[a-z_-]+-rhel9@sha256:[0-9a-f]+' "$ROOT_DIR/lib" "$ROOT_DIR/scripts" "$ROOT_DIR/demo" "$ROOT_DIR/.claude/skills" 2>/dev/null | grep -v 'example\.invalid')
+EOF2
+expect "drift guard (b): every rhaii vLLM digest outside the env file equals an env-file value" "$([ -z "$DRIFT_B" ]; echo $?)" "$DRIFT_B"
+# (c)+(d) every template with an image: '${VLLM_IMAGE}' line: callers list it in a quoted envsubst list; renders to the image
+VLLM_TPLS="$(grep -rlE "image:.*\\\$\{VLLM_IMAGE\}" "$ROOT_DIR/lib" "$ROOT_DIR/demo" 2>/dev/null)"
+DRIFT_C=""; DRIFT_D=""
+for t in $VLLM_TPLS; do
+    b="$(basename "$t")"
+    for sh in $(grep -rl --include='*.sh' -F "$b" "$ROOT_DIR/lib" "$ROOT_DIR/scripts" "$ROOT_DIR/demo" 2>/dev/null); do
+        grep -qE "envsubst '[^']*\\\$\{VLLM_IMAGE\}" "$sh" || DRIFT_C="$DRIFT_C $(basename "$sh"):$b"
+    done
+    rendered="$(VLLM_IMAGE=example.invalid/drift:x VLLM_TEMPLATE_NAME=n VLLM_TEMPLATE_DISPLAY_NAME=td VLLM_RUNTIME_DISPLAY_NAME=rd VLLM_RUNTIME_VERSION=v envsubst < "$t" 2>/dev/null)"
+    printf '%s' "$rendered" | grep -qE "image: '?example\.invalid/drift:x'?\$" || DRIFT_D="$DRIFT_D $b(image)"
+    printf '%s' "$rendered" | grep -q '\${VLLM' && DRIFT_D="$DRIFT_D $b(literal)"
+done
+expect "drift guard: at least one VLLM_IMAGE template found" "$([ -n "$VLLM_TPLS" ]; echo $?)"
+expect "drift guard (c): every .sh rendering a \${VLLM_IMAGE} template lists it in a quoted envsubst list" "$([ -z "$DRIFT_C" ]; echo $?)" "bad:$DRIFT_C"
+expect "drift guard (d): templates render image: <VLLM_IMAGE> with no literal \${VLLM" "$([ -z "$DRIFT_D" ]; echo $?)" "bad:$DRIFT_D"
+# (e) negative self-test: a hardcoded rhaiis tag pin is caught by guard (a)
+mkdir -p "$WORK/drift-neg"
+printf 'image: registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.3\n' > "$WORK/drift-neg/bad.yaml"
+expect "drift guard (e): negative self-test, hardcoded rhaiis/vllm-cuda-rhel9:3.3 is flagged" "$([ -n "$(vllm_drift_a "$WORK/drift-neg")" ]; echo $?)"
 
 ################################################################################
 echo "== RHOAI 3.6 plumbing =="
@@ -1061,6 +1255,14 @@ else
     skip "MCPServer template checks (need mikefarah yq)"
 fi
 expect "setup-mcp-servers.sh has no inline MCPServer heredocs" "$(grep -q 'kind: MCPServer' "$ROOT_DIR/scripts/setup-mcp-servers.sh"; [ $? -ne 0 ]; echo $?)"
+
+# vLLM >= 0.31 CPU backend treats --gpu-memory-utilization as the fraction of the memory limit to
+# reserve (default 0.92 fails startup); every CPU vLLM manifest must set it explicitly.
+CPU_VLLM_MISSING=""
+for f in "$ROOT_DIR/lib/manifests/maas/models/qwen3-06b/llm/model.yaml" "$ROOT_DIR/demo/autorag-demo/manifests/bge-m3-embedding.yaml"; do
+    grep -q -- '--gpu-memory-utilization=' "$f" || CPU_VLLM_MISSING="$CPU_VLLM_MISSING $f"
+done
+expect "CPU vLLM manifests set --gpu-memory-utilization (vLLM 0.31 CPU memory preflight)" "$([ -z "$CPU_VLLM_MISSING" ]; echo $?)" "$CPU_VLLM_MISSING"
 
 ################################################################################
 echo

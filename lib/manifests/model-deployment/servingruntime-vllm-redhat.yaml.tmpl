@@ -9,9 +9,10 @@ metadata:
   annotations:
     opendatahub.io/apiProtocol: REST
     opendatahub.io/recommended-accelerators: '["nvidia.com/gpu"]'
-    opendatahub.io/template-display-name: vLLM NVIDIA GPU ServingRuntime for KServe
-    opendatahub.io/template-name: vllm-cuda-runtime-template
-    openshift.io/display-name: vLLM NVIDIA GPU ServingRuntime for KServe
+    opendatahub.io/runtime-version: "${VLLM_RUNTIME_VERSION}"
+    opendatahub.io/template-display-name: "${VLLM_TEMPLATE_DISPLAY_NAME}"
+    opendatahub.io/template-name: "${VLLM_TEMPLATE_NAME}"
+    openshift.io/display-name: "${VLLM_RUNTIME_DISPLAY_NAME}"
 spec:
   annotations:
     prometheus.io/path: /metrics
@@ -28,7 +29,7 @@ spec:
       env:
         - name: HF_HOME
           value: /tmp/hf_home
-      image: 'registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.3'
+      image: '${VLLM_IMAGE}'
       name: kserve-container
       ports:
         - containerPort: 8080

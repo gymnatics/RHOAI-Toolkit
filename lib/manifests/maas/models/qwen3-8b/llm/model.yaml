@@ -23,6 +23,7 @@ kind: LLMInferenceService
 metadata:
   name: qwen3-8b
   annotations:
+    rhoai-toolkit/vllm-accelerator: cuda
     opendatahub.io/hardware-profile-name: gpu-profile
     opendatahub.io/hardware-profile-namespace: redhat-ods-applications
   # Namespace set by kustomization.yaml `namespace:` transformer (default: llm).
@@ -57,7 +58,7 @@ spec:
                   values: ["7"]
     containers:
       - name: main
-        image: registry.redhat.io/rhaiis/vllm-cuda-rhel9:3.3.0
+        # image: supplied by RHOAI LLMInferenceServiceConfig (override: RHOAI_VLLM_IMAGE[_CUDA])
         args:
           - "--max-model-len=8192"
           - "--enable-auto-tool-choice"

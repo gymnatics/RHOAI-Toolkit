@@ -83,4 +83,30 @@ check_kind() {
 check_kind inferenceservice isvc
 check_kind llminferenceservice llmisvc
 
+# vLLM image drift (TRK-121): serving pods that run an RHOAI-style vLLM image (vllm-<accel>-rhel9) should
+# use an image the installed RHOAI CSV ships (relatedImages rhaii_vllm_<accel>_image). Community and
+# simulator images do not match the pattern and are skipped.
+check_vllm_image_drift() {
+    local expected pods p ns name img
+    expected="$(k get csv -n redhat-ods-operator -o json 2>/dev/null | jq -r '[.items[]? | select((.metadata.name // "") | startswith("rhods-operator")) | select(.status.phase == "Succeeded") | .spec.relatedImages[]? | select(.name | test("^rhaii?s?_vllm_.*_image$")) | .image] | unique | .[]' 2>/dev/null)"
+    if [ -z "$expected" ]; then
+        record serving "vllm-image-drift" INFO "No vLLM images in the rhods-operator CSV relatedImages; skipping image drift check"
+        return
+    fi
+    pods="$(k get pods "${NS_ARGS[@]}" -o json 2>/dev/null | jq -c '.items[]? | select((([(.metadata.labels // {}) | keys[] | select(startswith("serving.kserve.io/"))] | length) > 0) or ((.metadata.labels // {})["app.kubernetes.io/part-of"] == "llminferenceservice")) | {ns: .metadata.namespace, name: .metadata.name, images: [.spec.containers[]?.image | select(test("/vllm-[a-z_-]+-rhel9[@:]"))]} | select(.images | length > 0)' 2>/dev/null)"
+    [ -z "$pods" ] && return
+    while read -r p; do
+        ns="$(echo "$p" | jq -r .ns)"; name="$(echo "$p" | jq -r .name)"
+        for img in $(echo "$p" | jq -r '.images[]'); do
+            if echo "$expected" | grep -qxF "$img"; then
+                record serving "vllm-image:$ns/$name" PASS "vLLM image matches the RHOAI CSV"
+            else
+                record serving "vllm-image:$ns/$name" WARN "vLLM image $img is not in the RHOAI CSV (stale or pinned)" \
+                    "Refresh the runtime: RHOAI_VLLM_IMAGE unset, re-run the demo/model deploy or scripts/add-serving-runtime.sh --preset vllm-redhat; find the shipped image: oc get csv -n redhat-ods-operator -o json | jq '.items[].spec.relatedImages'"
+            fi
+        done
+    done <<< "$pods"
+}
+check_vllm_image_drift
+
 ops_summary

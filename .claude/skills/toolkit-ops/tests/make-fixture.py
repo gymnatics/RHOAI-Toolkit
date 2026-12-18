@@ -149,6 +149,14 @@ R.append({"kind": "LLMInferenceService", "metadata": meta("hwp-partial", "maas-m
               "opendatahub.io/hardware-profile-name": "gpu-profile",
               "opendatahub.io/hardware-profile-namespace": "redhat-ods-applications"}),
           "spec": {"model": {"name": "x"}}, "status": {"conditions": [cond("Ready")], "url": "https://maas.apps.mock.test/maas-models/hwp-partial"}})
+# vLLM image drift (check-serving): RHOAI CSV ships one cuda image; one pod matches, one runs a stale image
+for r in R:
+    if r["kind"] == "ClusterServiceVersion" and r["metadata"]["name"].startswith("rhods-operator"):
+        r["spec"]["relatedImages"] = [{"name": "rhaii_vllm_cuda_image", "image": "example.invalid/rhaii/vllm-cuda-rhel9@sha256:aaa"}]
+R.append({"kind": "Pod", "metadata": meta("vllm-ok-predictor-0", "maas-models", labels={"serving.kserve.io/inferenceservice": "vllm-ok"}),
+          "spec": {"containers": [{"image": "example.invalid/rhaii/vllm-cuda-rhel9@sha256:aaa"}]}, "status": {"phase": "Running", "conditions": [cond("Ready")]}})
+R.append({"kind": "Pod", "metadata": meta("vllm-drift-predictor-0", "maas-models", labels={"serving.kserve.io/inferenceservice": "vllm-drift"}),
+          "spec": {"containers": [{"image": "example.invalid/old/vllm-cuda-rhel9@sha256:bbb"}]}, "status": {"phase": "Running", "conditions": [cond("Ready")]}})
 # Workbench with env drift
 R.append({"kind": "Notebook", "metadata": meta("rate-limit-testing", "maas-ratelimit-demo",
           annotations={"opendatahub.io/hardware-profile-name": "default-profile"}),

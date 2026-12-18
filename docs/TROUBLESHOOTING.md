@@ -509,6 +509,28 @@ oc patch deploy <name>-kserve -n <ns> --type=merge -p '{"spec":{"strategy":{"rol
 ```
 KServe resets the strategy on its next reconcile, which is harmless once the rollout is done.
 
+### vLLM image: which one is running, how to pin it, rollout stuck (TRK-121)
+
+**Symptom:** You need to know which vLLM image a model runs, want to pin or change it, a tag pin fails to pull on a disconnected cluster, or an image refresh leaves the new pod Pending.
+
+**Which image is running vs expected:**
+```bash
+# Running
+oc get pods -n <ns> -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[*].image}{"\n"}{end}'
+
+# Expected (bundled with the installed RHOAI)
+oc get csv -n redhat-ods-operator -o json | jq -r '.items[]|select(.metadata.name|startswith("rhods-operator"))|.spec.relatedImages[]|select(.name|test("vllm"))|"\(.name)=\(.image)"'
+```
+`toolkit-ops` `check-serving.sh` WARNs when a running vLLM pod image differs from the CSV relatedImages.
+
+**Pin or override:** The toolkit resolves the RHOAI-bundled image per accelerator (`lib/functions/vllm-image.sh`). Set `RHOAI_VLLM_IMAGE` (cuda only) or `RHOAI_VLLM_IMAGE_<ACCEL>` (`CUDA`, `CPU`, `CPU_PZ`, `ROCM`, `GAUDI`, `SPYRE`, `OMNI_CUDA`) before running the script. For GPU MaaS models, set it before `scripts/deploy-maas-model.sh`; without it they follow RHOAI's LLMInferenceServiceConfig image and roll on an RHOAI upgrade. Fallback order without an override: Succeeded rhods-operator CSV relatedImages, the RHOAI ServingRuntime Template image, then `lib/manifests/defaults/vllm-images.conf`.
+
+**Tag pin fails on a disconnected cluster:** A tag such as `:3.5.0` is not pulled unless an ImageTagMirrorSet exists. The CSV digests are mirrored by oc-mirror and redirected by the IDMS, so the resolver's digest default works disconnected. Use the default, or create an ITMS before pinning a tag.
+
+**Rollout stuck Pending (GPU):** With every GPU in use, the default 25% surge pod cannot schedule and the old pod is never removed. The `lmeval-demo` `qwen3-8b-eval` InferenceService declares `spec.predictor.deploymentStrategy` `RollingUpdate` with `maxSurge` 0 / `maxUnavailable` 1 to avoid this. For other InferenceServices, set `spec.predictor.deploymentStrategy` the same way, or scale the old pod down (brief downtime). For an LLMInferenceService, see the previous entry.
+
+**CPU vLLM pod crash-loops after moving to the RHOAI 3.6 image (vLLM 0.31):** The log shows `ValueError: Available memory on node 0 (X/Y GiB) on startup is less than desired CPU memory utilization (0.92, ...)`, or the container is OOMKilled (exit 137). On the CPU backend, vLLM 0.31 treats `--gpu-memory-utilization` as the fraction of the container memory limit to reserve, with a default of 0.92. Set it explicitly: the toolkit uses `0.5` for the `qwen3-06b` MaaS model (16Gi) and `0.4` for AutoRAG `bge-m3`. bge-m3's limit was also raised from 6Gi to 12Gi, because vLLM 0.31 uses about 6 GiB after loading it. The first start also runs a torch compile, which takes about 10 minutes on 2 CPUs.
+
 ---
 
 ## MaaS / RHOAI 3.5

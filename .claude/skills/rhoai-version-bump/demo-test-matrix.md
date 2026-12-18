@@ -40,6 +40,7 @@ Step 0 below is verified by `run-all.sh --phases platform,serving,maas` (storage
 | Hardware profile | `oc get hardwareprofile gpu-profile -n redhat-ods-applications` | Exists, has the `nvidia.com/gpu` toleration |
 | Shared LLM (MaaS) | `./scripts/deploy-maas-model.sh --model auto` | `oc get llminferenceservice -A` shows Ready=True; `./scripts/verify-maas.sh` passes |
 | MCP | `./scripts/setup-mcp-servers.sh --non-interactive` | `oc get mcpserver -n ai-tenants` Ready; listed in AI asset endpoints |
+| vLLM image defaults | `source lib/functions/vllm-image.sh; print_rhoai_vllm_defaults` | Output matches `lib/manifests/defaults/vllm-images.conf`; if not, refresh the file (new RHOAI release) and re-run the offline suites |
 
 ## 1. Demos
 

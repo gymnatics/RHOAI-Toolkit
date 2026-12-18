@@ -21,6 +21,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/lib/utils/colors.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/utils/common.sh" 2>/dev/null || true
 source "$ROOT_DIR/lib/functions/hardware-profile.sh" 2>/dev/null || true
+source "$ROOT_DIR/lib/functions/vllm-image.sh" 2>/dev/null || true
 
 setup_workshop_users() {
     local user_count="${1:-150}"
@@ -306,7 +307,8 @@ setup_workshop_model_and_mcp() {
     fi
 
     print_step "Deploying ServingRuntime (vLLM with tool calling)..."
-    oc apply -f "$ROOT_DIR/lib/manifests/workshop/workshop-servingruntime.yaml"
+    rhoai_vllm_prepare_render cuda
+    envsubst '${VLLM_IMAGE} ${VLLM_TEMPLATE_NAME} ${VLLM_TEMPLATE_DISPLAY_NAME} ${VLLM_RUNTIME_DISPLAY_NAME} ${VLLM_RUNTIME_VERSION}' < "$ROOT_DIR/lib/manifests/workshop/workshop-servingruntime.yaml.tmpl" | oc apply -f -
     print_success "ServingRuntime created"
 
     print_step "Deploying InferenceService (qwen3-4b)..."
