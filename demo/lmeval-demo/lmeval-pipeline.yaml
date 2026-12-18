@@ -123,9 +123,12 @@ deploymentSpec:
           \        pass\n\n    client = SyncEvalHubClient(\n        base_url=evalhub_url,\n\
           \        auth_token=auth_token,\n        insecure=True,\n        tenant=tenant,\n\
           \    )\n\n    parameters = {\"num_fewshot\": num_fewshot}\n    if limit\
-          \ > 0:\n        parameters[\"limit\"] = limit\n    if tokenizer:\n     \
-          \   parameters[\"tokenizer\"] = tokenizer\n\n    request = JobSubmissionRequest(\n\
-          \        name=job_name,\n        model=ModelConfig(url=model_url, name=model_name),\n\
+          \ > 0:\n        # EvalHub only maps parameters[\"num_examples\"] to the\
+          \ job's example limit\n        # (eval-hub jobspec.go); \"limit\" alone\
+          \ is ignored. Keep both.\n        parameters[\"num_examples\"] = limit\n\
+          \        parameters[\"limit\"] = limit\n    if tokenizer:\n        parameters[\"\
+          tokenizer\"] = tokenizer\n\n    request = JobSubmissionRequest(\n      \
+          \  name=job_name,\n        model=ModelConfig(url=model_url, name=model_name),\n\
           \        benchmarks=[\n            BenchmarkConfig(\n                id=benchmark_id,\n\
           \                provider_id=provider_id,\n                parameters=parameters,\n\
           \            ),\n        ],\n        experiment=ExperimentConfig(\n    \

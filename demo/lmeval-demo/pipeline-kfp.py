@@ -72,6 +72,9 @@ def submit_evaluation(
 
     parameters = {"num_fewshot": num_fewshot}
     if limit > 0:
+        # EvalHub only maps parameters["num_examples"] to the job's example limit
+        # (eval-hub jobspec.go); "limit" alone is ignored. Keep both.
+        parameters["num_examples"] = limit
         parameters["limit"] = limit
     if tokenizer:
         parameters["tokenizer"] = tokenizer
