@@ -21,6 +21,9 @@ metadata:
     opendatahub.io/hardware-profile-name: gpu-profile
     opendatahub.io/hardware-profile-namespace: redhat-ods-applications
     opendatahub.io/hardware-profile-resource-version: "1"
+    # HF tokenizer for the served model (modelcar qwen3-8b). deploy.sh reads this
+    # into TOKENIZER_HF_ID; the served name "qwen3-8b-eval" is not an HF repo.
+    rhoai-toolkit/tokenizer-hf-id: Qwen/Qwen3-8B
 spec:
   predictor:
     tolerations:
