@@ -81,6 +81,18 @@ makes the InferenceService be rejected.
 |----------|----------|---------|-------------|
 | `PVC_NAME` | pvc | models-pvc | PVC name for model storage |
 
+### vLLM Image Variables
+
+`servingruntime-vllm.yaml.tmpl` needs these variables. Run `source lib/functions/vllm-image.sh; rhoai_vllm_prepare_render cuda` in the same shell before `envsubst`; it exports them from the RHOAI-bundled image and Template (see `lib/manifests/defaults/vllm-images.conf` for the offline defaults). Override the image with `RHOAI_VLLM_IMAGE` (cuda) or `RHOAI_VLLM_IMAGE_<ACCEL>`.
+
+| Variable | Description |
+|----------|-------------|
+| `VLLM_IMAGE` | vLLM image for the accelerator |
+| `VLLM_TEMPLATE_NAME` | `opendatahub.io/template-name` label (e.g. `vllm-cuda-runtime-template`) |
+| `VLLM_TEMPLATE_DISPLAY_NAME` | `opendatahub.io/template-display-name` annotation |
+| `VLLM_RUNTIME_DISPLAY_NAME` | `openshift.io/display-name` annotation (fallback `Red Hat vLLM (RHOAI-bundled)`) |
+| `VLLM_RUNTIME_VERSION` | `opendatahub.io/runtime-version` annotation (empty when no template) |
+
 ### Hardware Profile Variables
 
 | Variable | Default | Description |
@@ -107,6 +119,7 @@ export GPU_COUNT="1"
 export MAX_MODEL_LEN="8192"
 
 # Create ServingRuntime
+source lib/functions/vllm-image.sh; rhoai_vllm_prepare_render cuda
 envsubst < servingruntime-vllm.yaml.tmpl | oc apply -n demo -f -
 
 # Create InferenceService
@@ -119,6 +132,7 @@ envsubst < inferenceservice-s3.yaml.tmpl | oc apply -n demo -f -
 export NAME="qwen3-8b-fp8"
 export MODEL_PATH="oci://registry.redhat.io/rhelai1/modelcar-qwen3-8b-instruct-fp8:1.5"
 
+source lib/functions/vllm-image.sh; rhoai_vllm_prepare_render cuda
 envsubst < servingruntime-vllm.yaml.tmpl | oc apply -n demo -f -
 envsubst < inferenceservice-oci.yaml.tmpl | oc apply -n demo -f -
 ```
@@ -130,6 +144,7 @@ export NAME="mistral-7b"
 export MODEL_PATH="mistralai/Mistral-7B-Instruct-v0.3"
 export PVC_NAME="models-pvc"
 
+source lib/functions/vllm-image.sh; rhoai_vllm_prepare_render cuda
 envsubst < servingruntime-vllm.yaml.tmpl | oc apply -n demo -f -
 envsubst < inferenceservice-pvc.yaml.tmpl | oc apply -n demo -f -
 ```

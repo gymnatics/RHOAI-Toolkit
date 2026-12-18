@@ -41,6 +41,7 @@ source "$ROOT_DIR/lib/utils/colors.sh" 2>/dev/null || {
 source "$ROOT_DIR/lib/utils/os-compat.sh" 2>/dev/null || true
 # Sourced before the print_* definitions below so the local ones stay in effect
 source "$ROOT_DIR/lib/functions/hardware-profile.sh" 2>/dev/null || true
+source "$ROOT_DIR/lib/functions/vllm-image.sh" 2>/dev/null || true
 
 print_step() { echo -e "${CYAN}▶ $1${NC}"; }
 print_success() { echo -e "${GREEN}✓ $1${NC}"; }
@@ -210,6 +211,9 @@ if [ "$MODEL" = "simulator-disconnected" ]; then
         envsubst '${DISCONNECTED_REGISTRY}' < "$f" > "${f}.rendered" && mv "${f}.rendered" "$f"
     done
 fi
+
+# CPU models (and CUDA models with RHOAI_VLLM_IMAGE[_CUDA] set) get an explicit vLLM image via a Component.
+apply_vllm_image_component "$TMP_DIR" "$TMP_DIR/llm/model.yaml"
 
 # The model manifests reference a HardwareProfile by name (default-profile for CPU models,
 # gpu-profile for GPU models); the admission webhook rejects a model whose profile is missing.

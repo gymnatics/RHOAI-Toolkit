@@ -26,6 +26,7 @@ source "$ROOT_DIR/lib/utils/colors.sh"
 source "$ROOT_DIR/lib/utils/common.sh"
 source "$ROOT_DIR/lib/functions/external-repos.sh"
 source "$ROOT_DIR/lib/utils/rhoai-version.sh"
+source "$ROOT_DIR/lib/functions/vllm-image.sh"
 source "$SCRIPT_DIR/tokenizer.sh"
 
 NAMESPACE="lmeval-demo"
@@ -215,26 +216,13 @@ fi
 # LLMInferenceService wraps vLLM in TLS which the sidecar can't verify.
 # A standard InferenceService with RawDeployment gives HTTP on port 80.
 print_step "Deploying HTTP model endpoint for EvalHub benchmarks..."
-if ! oc get inferenceservice qwen3-8b-eval -n llm &>/dev/null; then
-    # Ensure vLLM ServingRuntime exists
-    if ! oc get servingruntime vllm-rhaiis -n llm &>/dev/null; then
-        if oc get servingruntime vllm-rhaiis -n redhat-ods-applications &>/dev/null; then
-            oc get servingruntime vllm-rhaiis -n redhat-ods-applications -o json \
-                | jq '.metadata.namespace = "llm" | del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields)' \
-                | oc apply -f - 2>/dev/null
-        else
-            "$ROOT_DIR/scripts/add-serving-runtime.sh" --preset vllm-redhat 2>/dev/null || true
-            oc get servingruntime vllm-rhaiis -n redhat-ods-applications -o json \
-                | jq '.metadata.namespace = "llm" | del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields)' \
-                | oc apply -f - 2>/dev/null || true
-        fi
-    fi
-    oc apply -f "$SCRIPT_DIR/manifests/eval-inferenceservice.yaml" 2>/dev/null
-    print_info "qwen3-8b-eval InferenceService deploying (HTTP endpoint for EvalHub)"
-    print_info "Model URL: http://qwen3-8b-eval-predictor.llm.svc.cluster.local/v1"
-else
-    print_info "qwen3-8b-eval InferenceService already exists"
-fi
+# Applied unconditionally so reruns refresh the runtime image and the rollout strategy.
+# Order matters: the InferenceService (maxSurge 0) first, then the runtime update that rolls its pod.
+oc apply -f "$SCRIPT_DIR/manifests/eval-inferenceservice.yaml" 2>/dev/null
+print_info "qwen3-8b-eval InferenceService applied (HTTP endpoint for EvalHub)"
+# Refresh the vllm-rhaiis ServingRuntime in llm with the RHOAI-bundled vLLM image (never deleted)
+apply_rhoai_vllm_runtime vllm-rhaiis llm cuda || print_warning "Could not apply the vllm-rhaiis ServingRuntime in llm"
+print_info "Model URL: http://qwen3-8b-eval-predictor.llm.svc.cluster.local/v1"
 
 # --- Generate demo-config.env for vendored notebooks ---
 CLUSTER_DOMAIN=$(oc get ingress.config.openshift.io cluster -o jsonpath='{.spec.domain}' 2>/dev/null)

@@ -7,7 +7,7 @@
 # run acceptably on CPU for demo purposes.
 #
 # Usage: export NAMESPACE=autorag-demo HW_PROFILE_RV=$(oc get hardwareprofile default-profile -n redhat-ods-applications -o jsonpath='{.metadata.resourceVersion}')
-#        envsubst '${NAMESPACE} ${HW_PROFILE_RV}' < bge-m3-embedding.yaml | oc apply -f -
+#        VLLM_IMAGE=$(source lib/functions/vllm-image.sh; get_rhoai_vllm_image cpu) envsubst '${NAMESPACE} ${HW_PROFILE_RV} ${VLLM_IMAGE}' < bge-m3-embedding.yaml | oc apply -f -
 ---
 apiVersion: serving.kserve.io/v1alpha1
 kind: ServingRuntime
@@ -26,7 +26,7 @@ spec:
     prometheus.io/port: '8080'
   containers:
     - name: kserve-container
-      image: registry.redhat.io/rhaiis/vllm-cpu-rhel9:3.3.0
+      image: '${VLLM_IMAGE}'
       command:
         - python
         - '-m'
@@ -38,6 +38,9 @@ spec:
         - '--runner=pooling'
         - '--convert=embed'
         - '--trust-remote-code'
+        # vLLM >= 0.31 CPU backend: this flag is the fraction of the container memory limit to
+        # reserve (default 0.92). Loading uses ~6 GiB of the 12Gi limit, so 0.92 fails the preflight.
+        - '--gpu-memory-utilization=0.4'
       ports:
         - containerPort: 8080
           protocol: TCP
@@ -79,10 +82,11 @@ spec:
         name: vLLM
       runtime: bge-m3-runtime
       storageUri: hf://BAAI/bge-m3
+      # vLLM 0.31 (RHOAI 3.6 bundled CPU image) uses ~6 GiB after loading bge-m3; 6Gi was OOMKilled.
       resources:
         requests:
           cpu: "1"
-          memory: 4Gi
+          memory: 6Gi
         limits:
           cpu: "2"
-          memory: 6Gi
+          memory: 12Gi

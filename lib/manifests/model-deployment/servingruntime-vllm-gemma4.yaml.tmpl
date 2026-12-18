@@ -17,7 +17,7 @@ spec:
     prometheus.io/port: '8080'
   containers:
     - name: kserve-container
-      image: 'vllm/vllm-openai:gemma4-0505-cu129'
+      image: '${VLLM_IMAGE}'
       command:
         - python
         - '-m'

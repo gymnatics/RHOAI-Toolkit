@@ -40,7 +40,7 @@ spec:
           value: /tmp/flashinfer
         - name: TRITON_CACHE_DIR
           value: /tmp/triton_cache
-      image: 'vllm/vllm-omni:v0.18.0'
+      image: '${VLLM_IMAGE}'
       name: kserve-container
       ports:
         - containerPort: 8080

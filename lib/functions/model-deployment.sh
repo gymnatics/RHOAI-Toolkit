@@ -12,6 +12,7 @@ _MODEL_DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${_MODEL_DEPLOY_DIR}/../utils/os-compat.sh"
 source "${_MODEL_DEPLOY_DIR}/../utils/rhoai-version.sh" 2>/dev/null || true
 source "${_MODEL_DEPLOY_DIR}/hardware-profile.sh"
+source "${_MODEL_DEPLOY_DIR}/vllm-image.sh"
 
 ################################################################################
 # Helper Functions
@@ -572,12 +573,12 @@ deploy_model_interactive() {
         # vLLM-Omni for multimodal (image gen, audio, etc.)
         runtimes+=("vllm-omni")
         runtime_names+=("vLLM-Omni (Multimodal - Image/Audio)")
-        runtime_descriptions+=("Diffusion models (FLUX, SD3, Wan2.2), audio, uses vllm/vllm-omni:v0.18.0")
+        runtime_descriptions+=("Diffusion models (FLUX, SD3, Wan2.2), audio, RHOAI-bundled image when available")
         
         # vLLM-Gemma4 for Gemma 4 models (dedicated optimized image)
         runtimes+=("vllm-gemma4")
         runtime_names+=("vLLM-Gemma4 (Gemma 4 Optimized)")
-        runtime_descriptions+=("Gemma 4 E2B/4B/26B/31B, FP8 KV cache, tool calling, uses vllm/vllm-openai:gemma4")
+        runtime_descriptions+=("Gemma 4 E2B/4B/26B/31B, FP8 KV cache, tool calling, RHOAI-bundled image on 3.6+, community gemma4 image on 3.5")
     fi
     
     # Check for ServingRuntime templates
@@ -1449,7 +1450,8 @@ deploy_model_interactive() {
         print_step "Creating vLLM ServingRuntime..."
         
         export MODEL_NAME="$model_name" TARGET_NAMESPACE="$target_namespace"
-        envsubst '${MODEL_NAME} ${TARGET_NAMESPACE}' \
+        rhoai_vllm_prepare_render cuda
+        envsubst '${MODEL_NAME} ${TARGET_NAMESPACE} ${VLLM_IMAGE} ${VLLM_TEMPLATE_NAME} ${VLLM_TEMPLATE_DISPLAY_NAME} ${VLLM_RUNTIME_DISPLAY_NAME} ${VLLM_RUNTIME_VERSION}' \
             < "${_MODEL_DEPLOY_DIR}/../manifests/model-deployment/servingruntime-vllm-redhat.yaml.tmpl" | oc apply -f -
         
         print_success "ServingRuntime created"
@@ -1548,34 +1550,37 @@ deploy_model_interactive() {
         echo ""
         print_header "vLLM Image Configuration"
         
-        local default_vllm_image="docker.io/vllm/vllm-openai:v0.6.6.post1"
+        local default_vllm_image="docker.io/vllm/vllm-openai:latest"
         echo -e "${BLUE}Available vLLM images:${NC}"
         echo ""
-        echo "  1) v0.6.6.post1 (stable, recommended)"
-        echo "  2) v0.6.5 (previous stable)"
-        echo "  3) v0.7.0 (latest, experimental)"
-        echo "  4) latest (rolling release)"
-        echo "  5) Custom image (enter your own)"
+        echo "  1) RHOAI-bundled vLLM image (supported, recommended)"
+        echo "  2) Community vllm/vllm-openai:latest (rolling release)"
+        echo "  3) Custom image (enter your own)"
         echo ""
         
-        read -p "Select vLLM image (1-5, default: 1): " vllm_image_choice
+        read -p "Select vLLM image (1-3, default: 1): " vllm_image_choice
         vllm_image_choice="${vllm_image_choice:-1}"
         
         local vllm_image=""
         case "$vllm_image_choice" in
-            1) vllm_image="docker.io/vllm/vllm-openai:v0.6.6.post1" ;;
-            2) vllm_image="docker.io/vllm/vllm-openai:v0.6.5" ;;
-            3) vllm_image="docker.io/vllm/vllm-openai:v0.7.0" ;;
-            4) vllm_image="docker.io/vllm/vllm-openai:latest" ;;
-            5)
+            2) vllm_image="$default_vllm_image" ;;
+            3)
                 echo ""
                 read -p "Enter custom vLLM image: " vllm_image
                 if [ -z "$vllm_image" ]; then
                     vllm_image="$default_vllm_image"
                 fi
                 ;;
-            *) vllm_image="$default_vllm_image" ;;
+            *)
+                vllm_image_choice=1
+                rhoai_vllm_prepare_render cuda
+                vllm_image="$VLLM_IMAGE"
+                ;;
         esac
+        if [ "$vllm_image_choice" != "1" ]; then
+            export VLLM_TEMPLATE_NAME="" VLLM_TEMPLATE_DISPLAY_NAME="vLLM Community Runtime" \
+                   VLLM_RUNTIME_DISPLAY_NAME="vLLM Community Runtime" VLLM_RUNTIME_VERSION=""
+        fi
         
         print_success "Using vLLM image: $vllm_image"
         
@@ -1664,7 +1669,7 @@ deploy_model_interactive() {
         fi
         
         export MODEL_NAME="$model_name" TARGET_NAMESPACE="$target_namespace" VLLM_IMAGE="$vllm_image" ARGS_SECTION="$args_section"
-        envsubst '${MODEL_NAME} ${TARGET_NAMESPACE} ${VLLM_IMAGE} ${ARGS_SECTION}' \
+        envsubst '${MODEL_NAME} ${TARGET_NAMESPACE} ${VLLM_IMAGE} ${VLLM_TEMPLATE_DISPLAY_NAME} ${VLLM_RUNTIME_DISPLAY_NAME} ${ARGS_SECTION}' \
             < "${_MODEL_DEPLOY_DIR}/../manifests/model-deployment/servingruntime-vllm-community.yaml.tmpl" | oc apply -f -
         
         print_success "ServingRuntime created"
@@ -1759,8 +1764,9 @@ deploy_model_interactive() {
         # Step 2: Create vLLM-Omni ServingRuntime
         print_step "Creating vLLM-Omni ServingRuntime..."
         
+        rhoai_vllm_community_or_bundled omni_cuda RHOAI_VLLM_COMMUNITY_OMNI
         export MODEL_NAME="$model_name" TARGET_NAMESPACE="$target_namespace"
-        envsubst '${MODEL_NAME} ${TARGET_NAMESPACE}' \
+        envsubst '${MODEL_NAME} ${TARGET_NAMESPACE} ${VLLM_IMAGE}' \
             < "${_MODEL_DEPLOY_DIR}/../manifests/model-deployment/servingruntime-vllm-omni.yaml.tmpl" | oc apply -f -
         print_success "ServingRuntime created"
         
@@ -1800,8 +1806,8 @@ deploy_model_interactive() {
             print_success "InferenceService created!"
             echo ""
             print_info "Deployment configuration:"
-            echo "  Runtime: vLLM-Omni v0.18.0 (Multimodal)"
-            echo "  Image: vllm/vllm-omni:v0.18.0"
+            echo "  Runtime: vLLM-Omni (Multimodal)"
+            echo "  Image: $VLLM_IMAGE"
             echo ""
             print_info "Test with (image generation):"
             echo "  curl -X POST <URL>/v1/images/generations \\"
@@ -1822,8 +1828,9 @@ deploy_model_interactive() {
         # Step 1: Create ServingRuntime for Gemma4
         print_step "Creating Gemma4 ServingRuntime..."
         
+        rhoai_vllm_community_or_bundled cuda RHOAI_VLLM_COMMUNITY_GEMMA4 version
         export TARGET_NAMESPACE="$target_namespace"
-        envsubst '${TARGET_NAMESPACE}' \
+        envsubst '${TARGET_NAMESPACE} ${VLLM_IMAGE}' \
             < "${_MODEL_DEPLOY_DIR}/../manifests/model-deployment/servingruntime-vllm-gemma4.yaml.tmpl" | oc apply -f -
         print_success "Gemma4 ServingRuntime created"
         
@@ -1875,7 +1882,7 @@ deploy_model_interactive() {
             print_success "InferenceService created!"
             echo ""
             print_info "Gemma 4 deployment:"
-            echo "  Runtime: vLLM-Gemma4 (vllm/vllm-openai:gemma4-0505-cu129)"
+            echo "  Runtime: vLLM-Gemma4 ($VLLM_IMAGE)"
             echo "  Features: FP8 KV cache, tool calling (gemma4 parser), reasoning"
             echo ""
             print_info "Monitor deployment:"

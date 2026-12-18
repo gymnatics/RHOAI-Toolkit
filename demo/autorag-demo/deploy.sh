@@ -42,6 +42,7 @@ source "$ROOT_DIR/lib/functions/notebook-env.sh"
 source "$ROOT_DIR/lib/utils/os-compat.sh"
 source "$ROOT_DIR/lib/functions/storage-backend.sh"
 source "$ROOT_DIR/lib/functions/hardware-profile.sh"
+source "$ROOT_DIR/lib/functions/vllm-image.sh"
 
 # RHOAI 3.5+ renamed Llama Stack to OGX (llamastackoperator -> ogx,
 # LlamaStackDistribution -> OGXServer). Detect once and use throughout.
@@ -361,9 +362,10 @@ if ! oc get inferenceservice -n "$NAMESPACE" --no-headers 2>/dev/null \
     ensure_hardware_profile default-profile || print_warning "default-profile missing; bge-m3 may be rejected by the admission webhook"
     export NAMESPACE HW_PROFILE_RV
     HW_PROFILE_RV="$(hardware_profile_rv default-profile)"
-    envsubst '${NAMESPACE} ${HW_PROFILE_RV}' < "$SCRIPT_DIR/manifests/bge-m3-embedding.yaml" | oc apply -f -
-    print_info "bge-m3 deploying (CPU inference server startup can take a few minutes)..."
-    oc rollout status deployment/bge-m3-predictor -n "$NAMESPACE" --timeout=300s 2>/dev/null || \
+    rhoai_vllm_prepare_render cpu
+    envsubst '${NAMESPACE} ${HW_PROFILE_RV} ${VLLM_IMAGE}' < "$SCRIPT_DIR/manifests/bge-m3-embedding.yaml" | oc apply -f -
+    print_info "bge-m3 deploying (CPU startup incl. vLLM compile can take ~10 minutes)..."
+    oc rollout status deployment/bge-m3-predictor -n "$NAMESPACE" --timeout=900s 2>/dev/null || \
         print_warning "bge-m3 not ready yet -- check: oc get pods -n $NAMESPACE -l serving.kserve.io/inferenceservice=bge-m3"
 else
     print_info "Embedding model already present in $NAMESPACE"
