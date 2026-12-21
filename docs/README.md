@@ -86,6 +86,7 @@ Step-by-step instructions for common tasks.
 | Guide | Description |
 |-------|-------------|
 | [Demo Environment](guides/DEMO-ENVIRONMENT.md) | Full demo environment — 17 components, GPU requirements |
+| [External Demos](guides/EXTERNAL-DEMOS.md) | Demos hosted in their own repos: pinned registry, `deploy-external-demo.sh`, demo repo contract, toolkit-ops integration |
 
 ### End-to-End Setup Guides
 

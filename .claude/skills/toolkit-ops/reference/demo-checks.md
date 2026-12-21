@@ -28,6 +28,24 @@ Paths are repo-relative. "Soft" = the script continues on failure (`|| true`).
   `security.opendatahub.io/enable-auth` annotation, WARN otherwise; sends no credentials and no real prompt); `lemonade-chat` (POST `/api/chat`; FAIL
   on an error event such as "Backend error (401)" or no text; WARN if the reply contains `<think>`).
 
+## External demos (own repositories)
+
+Demos deployed with `scripts/deploy-external-demo.sh` (guide: `docs/guides/EXTERNAL-DEMOS.md`) have no rows in `checks/*-specs.conf`. Their rows come from:
+
+- Registration ConfigMap `external-demo-<name>` (label `rhoai-toolkit.io/external-demo=<name>`), data keys `demo-specs.conf` and `notebook-specs.conf`, copied from the demo repo's `toolkit-ops/` directory at deploy time. Other data keys: `repo`, `tag`, `sha`, `pinned`, `demoVersion`, `rhoaiVersion`, `deployedAt`, `namespaces`.
+- `TOOLKIT_OPS_EXTRA_SPECS`: colon-separated directories, each optionally holding `demo-specs.conf` and/or `notebook-specs.conf`. Useful before a demo is deployed or for a local checkout.
+
+Precedence: base file, then `TOOLKIT_OPS_EXTRA_SPECS` dirs in order, then registration ConfigMaps. A demo name defined in a later source removes that name's rows from every earlier source (`ops_spec_lines`, `checks/lib.sh`).
+
+Notebook rows take an optional 8th field `repo_dir` (directory under `/opt/app-root/src`; empty = `RHOAI-Toolkit`). The notebook path (4th field) is relative to that directory. With a non-default `repo_dir` and a registration for the demo:
+
+| Check id | Result |
+|---|---|
+| `wb:<wb>-repo` | PASS `Repo <dir> cloned at <commit>`; FAIL if the directory is not a git checkout |
+| `wb:<wb>-repo-pin` | PASS when `git rev-parse HEAD` in the pod equals the registered `sha`; FAIL `pod at <sha12>, pinned <sha12>` otherwise (re-run the demo deploy, or delete the directory in the pod and re-run) |
+
+The clone helpers `clone_repo_in_workbench` / `clone_if_missing` (`lib/functions/workbench.sh`) accept a 5th argument `REF` that makes the pod checkout a pinned, detached one; an existing clone is never reset (a 40-hex REF mismatch only warns).
+
 ## Demos
 
 | Demo | Deploy | Namespace | Needs | Success signals (see demo-specs.conf) | Built-in test |
@@ -66,7 +84,9 @@ mlflow-tracing (mlflowoperator), marketing confirm, all of feast `deploy_banking
 
 All notebooks reach the workbench by `git clone` of GitHub `gymnatics/RHOAI-Toolkit` **main** into
 `/opt/app-root/src/RHOAI-Toolkit` (`lib/functions/workbench.sh` `clone_repo_in_workbench`). Local, unpushed
-edits never reach the workbench.
+edits never reach the workbench. (External demos use their own `repo_dir`; see "External demos" above.)
+
+`--execute` runs `jupyter nbconvert --to notebook --execute --allow-errors` and then counts cells with `output_type == "error"` in the output notebook (`ERRCELLS=<n>`). `--allow-errors` makes nbconvert exit 0 even when a cell raised, so the count decides: `ERRCELLS>0` is a FAIL naming `/tmp/toolkit-ops/<notebook>.out.ipynb` in the pod; an unreadable count is a WARN; a non-zero nbconvert exit is a FAIL.
 
 | Notebook | Runs headless? | Blocker |
 |---|---|---|

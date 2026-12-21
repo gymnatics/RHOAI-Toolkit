@@ -315,6 +315,7 @@ oc logs -n kuadrant-system -l control-plane=controller-manager --tail=50
 - [llm-d Setup](docs/guides/LLMD-SETUP-GUIDE.md)
 - [Node Scheduling (Cost Saving)](docs/guides/NODE-SCHEDULING.md)
 - [Restricted Client Admin Access](docs/guides/RESTRICTED-CLIENT-ADMIN-ACCESS.md)
+- [External Demos](docs/guides/EXTERNAL-DEMOS.md) (demos in their own pinned repos)
 - [RHOAI 3.3 Installation](docs/guides/rhoai-3.3/RHOAI-33-INSTALLATION.md) (archived, EOL; installer removed)
 
 ---
