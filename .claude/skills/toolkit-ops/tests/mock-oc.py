@@ -162,7 +162,10 @@ def cmd_exec(args):
         if "serviceaccount/token" in code: print(os.environ.get("MOCK_AUTH_CODE") or ex.get("auth_url_code", "401")); return 0
         if "urllib" in code: print(ex.get("url_code", "401")); return 0
         return 0
-    if prog == "bash": print(f"EXIT={ex.get('exec_rc', 0)}"); return 0
+    if prog == "bash":
+        print(f"EXIT={ex.get('exec_rc', 0)}")
+        if "ERRCELLS" in " ".join(cmd): print(f"ERRCELLS={ex.get('exec_errcells', 0)}")
+        return 0
     return 0
 
 

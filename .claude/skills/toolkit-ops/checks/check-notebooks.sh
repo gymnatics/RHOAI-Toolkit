@@ -20,7 +20,8 @@
 #
 # --execute (RUNS NOTEBOOK CODE in the pod: may call models, write to S3/MLflow/EvalHub):
 #   runs `jupyter nbconvert --execute` for notebooks whose class allows it (see notebook-specs.conf);
-#   output goes to /tmp/toolkit-ops/ in the pod, the repo copy is not modified.
+#   output goes to /tmp/toolkit-ops/ in the pod, the repo copy is not modified. Runs with --allow-errors
+#   and counts error cells (ERRCELLS): any cell that raised is a FAIL naming the output path.
 #   --force also runs needs-data / long notebooks. gpu and broken are never auto-run.
 ################################################################################
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
@@ -185,6 +186,15 @@ spec_rows() {
     ops_spec_lines notebook | awk -F'|' '{for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; print $1"|"$2"|"$3"|"$4"|"$5"|"$6"|"$7"|"$8}'
 }
 
+# Headless run, args: $1=timeout $2=repo dir in pod $3=notebook path $4=notebook name
+read -r -d '' EXEC_SCRIPT <<'EOS' || true
+mkdir -p /tmp/toolkit-ops && cd "$2/$(dirname "$3")" && jupyter nbconvert --to notebook --execute --allow-errors --ExecutePreprocessor.timeout="$1" --output-dir /tmp/toolkit-ops --output "$4.out" "$2/$3" 2>&1
+echo EXIT=$?
+python3 -c 'import json,sys
+nb=json.load(open(sys.argv[1]))
+print("ERRCELLS=%d" % sum(1 for c in nb["cells"] if any(o.get("output_type")=="error" for o in c.get("outputs",[]))))' "/tmp/toolkit-ops/$4.out.ipynb" 2>/dev/null || echo ERRCELLS=unknown
+EOS
+
 URLS_DONE=" "
 while IFS='|' read -r demo ns wb nbpath envs imports class rdir; do
     [ -n "$ONLY" ] && [[ "$ONLY" != *",$demo,"* ]] && continue
@@ -249,14 +259,21 @@ while IFS='|' read -r demo ns wb nbpath envs imports class rdir; do
         broken) record "$area" "$nbname-exec" WARN "Known defect, not run: $reason" "See reference/demo-checks.md gaps; fix the notebook or deploy.sh" ;;
     esac
     if $EXECUTE && $run; then
-        out="$(WX_TIMEOUT=$((EXEC_TIMEOUT + 60)) wx "$ns" "$wb" bash -c "mkdir -p /tmp/toolkit-ops && cd $repo_in_pod/$(dirname "$nbpath") && jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=$EXEC_TIMEOUT --output-dir /tmp/toolkit-ops --output $nbname.out $repo_in_pod/$nbpath 2>&1; echo EXIT=\$?")"
+        # --allow-errors makes nbconvert exit 0 even when a cell raised: count error cells ourselves.
+        out="$(WX_TIMEOUT=$((EXEC_TIMEOUT + 60)) wx "$ns" "$wb" bash -c "$EXEC_SCRIPT" _ "$EXEC_TIMEOUT" "$repo_in_pod" "$nbpath" "$nbname")"
         rc="$(echo "$out" | sed -n 's/^EXIT=//p' | tail -1)"
-        if [ "$rc" = "0" ]; then
-            record "$area" "$nbname-exec" PASS "Executed headless OK (output /tmp/toolkit-ops/$nbname.out.ipynb in pod)"
-        else
+        errcells="$(echo "$out" | sed -n 's/^ERRCELLS=//p' | tail -1)"
+        outpath="/tmp/toolkit-ops/$nbname.out.ipynb"
+        errhint="oc exec -n $ns $wb-0 -c $wb -- cat $outpath | jq '.cells[].outputs[]? | select(.output_type==\"error\")'"
+        if [ "$rc" != "0" ]; then
             err="$(echo "$out" | grep -E 'Error|Exception|Traceback|CellExecutionError|Timeout' | tail -3 | tr '\n' ' ' | cut -c1-300)"
-            record "$area" "$nbname-exec" FAIL "Execution failed (rc=${rc:-timeout}): ${err:-see pod}" \
-                "oc exec -n $ns $wb-0 -c $wb -- cat /tmp/toolkit-ops/$nbname.out.ipynb | jq '.cells[].outputs[]? | select(.output_type==\"error\")'"
+            record "$area" "$nbname-exec" FAIL "Execution failed (rc=${rc:-timeout}): ${err:-see pod}" "$errhint"
+        elif [ "${errcells:-unknown}" != "0" ] && [ "${errcells:-unknown}" -gt 0 ] 2>/dev/null; then
+            record "$area" "$nbname-exec" FAIL "Executed but $errcells cell(s) raised errors (output $outpath in pod)" "$errhint"
+        elif [ -z "$errcells" ] || ! [ "$errcells" -ge 0 ] 2>/dev/null; then
+            record "$area" "$nbname-exec" WARN "Executed (rc=0) but error cells could not be counted (output $outpath in pod)" "$errhint"
+        else
+            record "$area" "$nbname-exec" PASS "Executed headless OK, 0 error cells (output $outpath in pod)"
         fi
     elif ! $EXECUTE && $run; then
         record "$area" "$nbname-exec" INFO "Runnable headless: add --execute to run it"

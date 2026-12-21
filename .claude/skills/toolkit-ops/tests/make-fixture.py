@@ -283,7 +283,8 @@ fixture = {
 # external demo workbenches: extwb is at the pinned commit, extwb-bad is not
 fixture["exec"]["extdemo/extwb-0"] = {"env": "NAMESPACE=extdemo", "git": "4de6f4a 2026-12-01", "head_sha": EXT_SHA}
 fixture["exec"]["extdemo/extwb-bad-0"] = {"env": "NAMESPACE=extdemo", "git": "4de6f4a 2026-12-01",
-                                          "head_sha": hashlib.sha1(b"toolkit-ops-fixture-other").hexdigest()}
+                                          "head_sha": hashlib.sha1(b"toolkit-ops-fixture-other").hexdigest(),
+                                          "exec_errcells": 2}
 _out = [a for i, a in enumerate(sys.argv[1:], 1) if a != "--version" and sys.argv[i - 1] != "--version"]
 json.dump(fixture, open(_out[0] if _out else "fixture-35.json", "w"), indent=1)
 print(f"{len(R)} resources")

@@ -323,6 +323,12 @@ run notebooks-exec check-notebooks.sh --demo feast-demo,maas-ratelimit-demo --ex
 expect "$WORK/notebooks-exec.tsv" nb:feast-demo feast-online-retrieval-exec PASS
 expect "$WORK/notebooks-exec.tsv" nb:feast-demo wb:feature-store-env-drift PASS
 expect "$WORK/notebooks-exec.tsv" nb:maas-ratelimit-demo maas-ratelimit-test-exec INFO
+# --allow-errors exits 0 even when a cell raised: error cells must fail the run
+run notebooks-ext-exec check-notebooks.sh --demo extdemo --execute
+expect "$WORK/notebooks-ext-exec.tsv" nb:extdemo ok-exec PASS
+expect "$WORK/notebooks-ext-exec.tsv" nb:extdemo bad-exec FAIL
+awk -F'\t' '$2=="bad-exec" && $4 ~ /2 cell\(s\) raised errors \(output \/tmp\/toolkit-ops\/bad\.out\.ipynb/' "$WORK/notebooks-ext-exec.tsv" | grep -q . \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: error-cell message missing count/output path"; }
 run demos-feast check-demos.sh --demo feast-demo
 expect "$WORK/demos-feast.tsv" demo:feast-demo "field:featurestore/banking" PASS
 expect "$WORK/demos-feast.tsv" demo:feast-demo "field:namespace/feast-demo" PASS
