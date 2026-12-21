@@ -215,6 +215,20 @@ expect "$WORK/demos.tsv" demo:n8n-demo deployed SKIP
 grep -q 'pipelines-definition .status.conditions\[?(@.type=="Ready")\].status=False (want True)' "$WORK/demos.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: DSPA jsonpath condition not parsed"; }
 expect "$WORK/demos.tsv" demo:maas-ratelimit-demo notebook:rate-limit-testing PASS
 
+# External demos: registration ConfigMap rows + TOOLKIT_OPS_EXTRA_SPECS dirs
+expect "$WORK/demos.tsv" demo:extdemo deploy:extdemo-app PASS
+mkdir -p "$WORK/extra"
+printf '# extra specs\nextra-demo | extdemo | exists | deploy/extdemo-app |\nopen-webui-demo | open-webui | exists | deploy/open-webui |\n' > "$WORK/extra/demo-specs.conf"
+TOOLKIT_OPS_EXTRA_SPECS="$WORK/extra:$WORK/nonexistent" run demos-extra check-demos.sh
+expect "$WORK/demos-extra.tsv" demo:extra-demo exists:deploy/extdemo-app PASS
+expect "$WORK/demos-extra.tsv" demo:open-webui-demo exists:deploy/open-webui PASS
+expect "$WORK/demos-extra.tsv" demo:extdemo deploy:extdemo-app PASS
+if awk -F'\t' '$1=="demo:open-webui-demo" && $2 ~ /^(route|probe):/' "$WORK/demos-extra.tsv" | grep -q .; then
+    fail=$((fail+1)); echo "  FAIL: extra spec did not replace the base rows of open-webui-demo"; else pass=$((pass+1)); fi
+if [ "$(bash "$C/check-demos.sh" --list | grep -c '^extdemo$')" = "1" ] && ! MOCK_OC_UNREACHABLE=1 bash "$C/check-demos.sh" --list | grep -q '^extdemo$' \
+   && MOCK_OC_UNREACHABLE=1 bash "$C/check-demos.sh" --list | grep -q '^open-webui-demo$'; then
+    pass=$((pass+1)); else fail=$((fail+1)); echo "  FAIL: check-demos.sh --list (registration present online, base list offline)"; fi
+
 run demos-explicit check-demos.sh --demo n8n-demo
 expect "$WORK/demos-explicit.tsv" demo:n8n-demo deploy:n8n FAIL
 
@@ -242,6 +256,14 @@ expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo maas-ratelimit-test-env FAIL
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo url:MAAS_ENDPOINT PASS
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo maas-ratelimit-test-exec INFO
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo maas-traffic-generator-exec INFO
+
+# External demo workbenches: pod HEAD must equal the registered pinned commit
+run notebooks-ext check-notebooks.sh --demo extdemo
+expect "$WORK/notebooks-ext.tsv" nb:extdemo wb:extwb-repo PASS
+expect "$WORK/notebooks-ext.tsv" nb:extdemo wb:extwb-repo-pin PASS
+expect "$WORK/notebooks-ext.tsv" nb:extdemo wb:extwb-bad-repo-pin FAIL
+expect "$WORK/notebooks-ext.tsv" nb:extdemo ok-env PASS
+grep -qE 'pod at [0-9a-f]{12}, pinned [0-9a-f]{12}' "$WORK/notebooks-ext.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: repo-pin FAIL message missing pod/pinned commits"; }
 
 # financial-loan workbench: Model Registry over HTTPS 8443 with ServiceAccount token (RHOAI 3.5)
 python3 -I - "$WORK/fixture.json" "$WORK/fixture-fl.json" <<'PY'
@@ -301,6 +323,12 @@ run notebooks-exec check-notebooks.sh --demo feast-demo,maas-ratelimit-demo --ex
 expect "$WORK/notebooks-exec.tsv" nb:feast-demo feast-online-retrieval-exec PASS
 expect "$WORK/notebooks-exec.tsv" nb:feast-demo wb:feature-store-env-drift PASS
 expect "$WORK/notebooks-exec.tsv" nb:maas-ratelimit-demo maas-ratelimit-test-exec INFO
+# --allow-errors exits 0 even when a cell raised: error cells must fail the run
+run notebooks-ext-exec check-notebooks.sh --demo extdemo --execute
+expect "$WORK/notebooks-ext-exec.tsv" nb:extdemo ok-exec PASS
+expect "$WORK/notebooks-ext-exec.tsv" nb:extdemo bad-exec FAIL
+awk -F'\t' '$2=="bad-exec" && $4 ~ /2 cell\(s\) raised errors \(output \/tmp\/toolkit-ops\/bad\.out\.ipynb/' "$WORK/notebooks-ext-exec.tsv" | grep -q . \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: error-cell message missing count/output path"; }
 run demos-feast check-demos.sh --demo feast-demo
 expect "$WORK/demos-feast.tsv" demo:feast-demo "field:featurestore/banking" PASS
 expect "$WORK/demos-feast.tsv" demo:feast-demo "field:namespace/feast-demo" PASS

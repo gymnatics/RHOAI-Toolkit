@@ -5,13 +5,16 @@
 # Usage: check-demos.sh [--demo NAME[,NAME]] [--list] [--json] [--quiet] [--timeout N]
 #   (no --demo)  check every demo; demos that are not deployed are SKIPPED
 #   --demo X     check only X; "not deployed" becomes a FAIL
-#   --list       print demos defined in demo-specs.conf and exit
+#   --list       print demos defined in demo-specs.conf (+ TOOLKIT_OPS_EXTRA_SPECS dirs and external
+#                demo registration ConfigMaps, when a cluster answers) and exit
+#
+# Extra specs: TOOLKIT_OPS_EXTRA_SPECS=dir1:dir2 (each holding demo-specs.conf) and ConfigMaps
+# labelled rhoai-toolkit.io/external-demo (key demo-specs.conf) add rows; see lib.sh ops_spec_lines.
 #
 # Deep workbench/notebook checks are in check-notebooks.sh.
 ################################################################################
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 ops_parse_common_flags "$@"
-SPEC="$_OPS_LIB_DIR/demo-specs.conf"
 ONLY=""; LIST=false
 set -- "${OPS_ARGS[@]}"
 while [[ $# -gt 0 ]]; do
@@ -23,10 +26,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 spec_rows() {  # strip comments/blank lines, trim fields
-    grep -vE '^\s*(#|$)' "$SPEC" | awk -F'|' '{for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; print $1"|"$2"|"$3"|"$4"|"$5}'
+    ops_spec_lines demo | awk -F'|' '{for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; print $1"|"$2"|"$3"|"$4"|"$5}'
 }
 
-if $LIST; then spec_rows | cut -d'|' -f1 | uniq; exit 0; fi
+if $LIST; then OPS_TIMEOUT=5; spec_rows | cut -d'|' -f1 | uniq; exit 0; fi
 
 ops_section "Demo deployment checks"
 ops_require_cluster || { ops_summary; exit 1; }

@@ -141,8 +141,9 @@ case "$1 $2" in
     "apply -n") cat > /dev/null; exit "${OC_APPLY_RC:-0}" ;;
     "exec "*|"exec"*)
         case "$*" in
-            *"git clone"*) exit "${CLONE_RC:-0}" ;;
-            *) echo no; exit 0 ;;
+            *"git clone"*|*"git fetch"*|*"fetch -q --depth"*) exit "${CLONE_RC:-0}" ;;
+            *"rev-parse HEAD"*) echo "${HEAD_SHA:-}"; exit 0 ;;
+            *) echo "${REPO_EXISTS:-no}"; exit 0 ;;
         esac ;;
 esac
 [ "$1" = "get" ] && exit 1
@@ -382,6 +383,21 @@ reset_state
 set_pod_seq "Running,True,2026-01-01T00:00:00Z,u1"
 run /bin/bash -c "$WB_SRC; wait_for_workbench test-ns wb 20"
 expect "wait_for_workbench: terminating pod is not 'ready'" "$([ "$RC" -eq 1 ]; echo $?)" "rc=$RC"
+
+# 30c2. pinned ref clone
+reset_state
+set_pod_seq "Running,True,,u1"
+run /bin/bash -c "$WB_SRC; clone_repo_in_workbench test-ns wb https://example.invalid/r.git rdir v0.1.0"
+expect "clone_repo: ref -> fetch+detach, no git clone, rc 0" "$([ "$RC" -eq 0 ] && [ "$(log_count 'git clone')" -eq 0 ] && [ "$(log_count 'checkout -q --detach FETCH_HEAD')" -ge 1 ]; echo $?)" "rc=$RC"
+reset_state
+set_pod_seq "Running,True,,u1"
+run /bin/bash -c "export CLONE_RC=1; $WB_SRC; clone_repo_in_workbench test-ns wb https://example.invalid/r.git rdir v0.1.0"
+expect "clone_repo: ref fetch failure -> rc 1" "$([ "$RC" -eq 1 ]; echo $?)" "rc=$RC"
+reset_state
+set_pod_seq "Running,True,,u1"
+FAKE40=$(printf 'a%.0s' $(seq 1 40))
+run /bin/bash -c "export REPO_EXISTS=yes HEAD_SHA=bbbb; $WB_SRC; clone_repo_in_workbench test-ns wb https://example.invalid/r.git rdir $FAKE40"
+expect "clone_repo: existing repo, HEAD != pinned SHA -> warns, rc 0, no reset" "$([ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'expected pinned' && [ "$(log_count 'checkout')" -eq 0 ]; echo $?)" "rc=$RC $OUT"
 
 # 30d. EvalHub token reuse (JWT assembled at runtime)
 b64url() { base64 | tr -d '\n=' | tr '+/' '-_'; }

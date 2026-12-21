@@ -118,8 +118,11 @@ def cmd_get(args):
     kind = norm_kind(kind)
     objs = [o for o in RES if o["kind"].lower() == kind]
     if sel:
-        k_, _, v_ = sel.partition("=")
-        objs = [o for o in objs if o["metadata"].get("labels", {}).get(k_) == v_]
+        k_, eq_, v_ = sel.partition("=")
+        if eq_:
+            objs = [o for o in objs if o["metadata"].get("labels", {}).get(k_) == v_]
+        else:
+            objs = [o for o in objs if k_ in o["metadata"].get("labels", {})]
     if ns and not alln:
         objs = [o for o in objs if o["metadata"].get("namespace") in (ns, None)]
     if name:
@@ -147,6 +150,8 @@ def cmd_exec(args):
     if ex is None: return 1
     prog = cmd[0]
     if prog == "env": print(ex.get("env", "")); return 0
+    if prog == "git" and "rev-parse" in cmd:
+        print(ex.get("head_sha", "")); return 0 if ex.get("head_sha") else 128
     if prog == "git": print(ex.get("git", "")); return 0 if ex.get("git") else 128
     if prog == "test": return 1 if any(cmd[-1].endswith(f) for f in ex.get("missing_files", [])) else 0
     if prog == "python3":
@@ -157,7 +162,10 @@ def cmd_exec(args):
         if "serviceaccount/token" in code: print(os.environ.get("MOCK_AUTH_CODE") or ex.get("auth_url_code", "401")); return 0
         if "urllib" in code: print(ex.get("url_code", "401")); return 0
         return 0
-    if prog == "bash": print(f"EXIT={ex.get('exec_rc', 0)}"); return 0
+    if prog == "bash":
+        print(f"EXIT={ex.get('exec_rc', 0)}")
+        if "ERRCELLS" in " ".join(cmd): print(f"ERRCELLS={ex.get('exec_errcells', 0)}")
+        return 0
     return 0
 
 

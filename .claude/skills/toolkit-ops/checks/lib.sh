@@ -52,6 +52,36 @@ kjq() {
     k get "$@" -o json | jq -r "$filter" 2>/dev/null
 }
 
+# Spec rows for check-demos.sh / check-notebooks.sh: <kind> is "demo" or "notebook".
+# Sources (later sources win per demo name: a demo defined in a later source drops that
+# demo's rows from every earlier one, so a migrated demo is never checked twice):
+#   1. checks/<kind>-specs.conf                              (in-repo demos)
+#   2. every dir in $TOOLKIT_OPS_EXTRA_SPECS (colon list) containing <kind>-specs.conf
+#   3. ConfigMaps labelled rhoai-toolkit.io/external-demo, data key <kind>-specs.conf
+#      (written by scripts/deploy-external-demo.sh; read-only `oc get`, silent if no cluster)
+# Prints raw non-comment, non-blank lines; callers trim fields.
+ops_spec_lines() {
+    local kind="$1" f="$1-specs.conf" d line i j names
+    local -a srcs=() dirs=()
+    srcs[0]="$(cat "$_OPS_LIB_DIR/$f" 2>/dev/null)"
+    IFS=':' read -r -a dirs <<< "${TOOLKIT_OPS_EXTRA_SPECS:-}"
+    for d in ${dirs[@]+"${dirs[@]}"}; do
+        [ -n "$d" ] && [ -f "$d/$f" ] && srcs[${#srcs[@]}]="$(cat "$d/$f")"
+    done
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        srcs[${#srcs[@]}]="$(printf '%s' "$line" | jq -r . 2>/dev/null)"
+    done < <(k get configmap -A -l rhoai-toolkit.io/external-demo -o json | jq -c --arg key "$f" '.items[]? | .data[$key] // empty' 2>/dev/null)
+    for ((i = 0; i < ${#srcs[@]}; i++)); do
+        names="|"
+        for ((j = i + 1; j < ${#srcs[@]}; j++)); do
+            names="$names$(printf '%s\n' "${srcs[j]}" | grep -vE '^[[:space:]]*(#|$)' | cut -d'|' -f1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | sort -u | tr '\n' '|')"
+        done
+        printf '%s\n' "${srcs[i]}" | grep -vE '^[[:space:]]*(#|$)' | awk -F'|' -v names="$names" '
+            { n = $1; gsub(/^[ \t]+|[ \t]+$/, "", n); if (index(names, "|" n "|") == 0) print }'
+    done
+}
+
 record() {
     local area="$1" id="$2" status="$3" msg="$4" hint="${5:-}"
     printf '%s\t%s\t%s\t%s\t%s\n' "$area" "$id" "$status" "${msg//$'\t'/ }" "${hint//$'\t'/ }" >> "$TOOLKIT_OPS_RESULTS"

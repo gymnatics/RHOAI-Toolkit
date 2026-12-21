@@ -13,6 +13,7 @@ Expected findings (asserted by run-tests.sh):
   - nb:maas-ratelimit-demo wb:rate-limit-testing-env-drift FAIL (MODEL_ID in ConfigMap, not in pod)
   - demo:open-webui-demo PASS; demo:n8n-demo SKIP (not deployed)
 """
+import hashlib
 import json
 import sys
 
@@ -166,6 +167,25 @@ R.append({"kind": "ConfigMap", "metadata": meta("notebook-env", "maas-ratelimit-
           "data": {"NAMESPACE": "maas-ratelimit-demo", "MAAS_ENDPOINT": "maas.apps.mock.test", "MODEL_ID": "facebook/opt-125m",
                    "MODEL_NAME": "simulator", "MODEL_NAMESPACE": "maas-models", "MAAS_ROUTING": "path"}})
 
+# External demo registration (scripts/deploy-external-demo.sh writes this ConfigMap). The pinned
+# commit id is generated here so no 40-hex literal sits in the repo.
+EXT_SHA = hashlib.sha1(b"toolkit-ops-fixture-extdemo").hexdigest()
+R.append(ns("extdemo", **{"opendatahub.io/dashboard": "true"}))
+R.append(deploy("extdemo-app", "extdemo"))
+R.append({"kind": "ConfigMap",
+          "metadata": meta("external-demo-extdemo", "extdemo",
+                           labels={"app.kubernetes.io/managed-by": "rhoai-toolkit", "rhoai-toolkit.io/external-demo": "extdemo"}),
+          "data": {"repo": "https://example.invalid/extdemo.git", "tag": "v0.1.0", "sha": EXT_SHA, "pinned": "true",
+                   "demoVersion": "0.1.0", "rhoaiVersion": "3.5", "deployedAt": "2026-12-21T00:00:00Z", "namespaces": "extdemo",
+                   "demo-specs.conf": "extdemo | extdemo | deploy | extdemo-app |\n",
+                   "notebook-specs.conf": "extdemo | extdemo | extwb | notebooks/ok.ipynb | NAMESPACE | | safe | extdemo-repo\n"
+                                          "extdemo | extdemo | extwb-bad | notebooks/bad.ipynb | NAMESPACE | | safe | extdemo-repo\n"}})
+for _wb in ("extwb", "extwb-bad"):
+    R.append({"kind": "Notebook", "metadata": meta(_wb, "extdemo"),
+              "spec": {"template": {"spec": {"containers": [{"image": "x/pytorch:2025.2"}]}}}})
+    R.append({"kind": "Pod", "metadata": meta(_wb + "-0", "extdemo"), "status": {"phase": "Running", "conditions": [cond("Ready")]}})
+R.append({"kind": "ConfigMap", "metadata": meta("notebook-env", "extdemo"), "data": {"NAMESPACE": "extdemo"}})
+
 # DRA GPU node (demo/dra-gpu-demo): no nvidia.com/gpu allocatable, gpu.nvidia.com ResourceSlice present
 R.append(dra_node("gpu-dra-0"))
 R.append({"kind": "ResourceSlice", "metadata": meta("gpu-dra-0-gpu.nvidia.com-abcde"),
@@ -260,6 +280,11 @@ fixture = {
         "git": "4de6f4a 2026-10-20", "exec_rc": 0},
         "feast-demo/feast-banking-7d9f-abcde": {"feast_perms": "perms=toolkit rows=120"}},
 }
+# external demo workbenches: extwb is at the pinned commit, extwb-bad is not
+fixture["exec"]["extdemo/extwb-0"] = {"env": "NAMESPACE=extdemo", "git": "4de6f4a 2026-12-01", "head_sha": EXT_SHA}
+fixture["exec"]["extdemo/extwb-bad-0"] = {"env": "NAMESPACE=extdemo", "git": "4de6f4a 2026-12-01",
+                                          "head_sha": hashlib.sha1(b"toolkit-ops-fixture-other").hexdigest(),
+                                          "exec_errcells": 2}
 _out = [a for i, a in enumerate(sys.argv[1:], 1) if a != "--version" and sys.argv[i - 1] != "--version"]
 json.dump(fixture, open(_out[0] if _out else "fixture-35.json", "w"), indent=1)
 print(f"{len(R)} resources")
