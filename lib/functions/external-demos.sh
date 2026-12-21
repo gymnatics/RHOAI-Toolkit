@@ -380,8 +380,9 @@ ext_demo_run_entrypoint() {
         print_error "entrypoints.$which[0] '$script' is not a valid relative path"
         return 1
     fi
+    # Skip the single empty line the heredoc yields when there are no extra args.
     while IFS= read -r a; do
-        args+=("$a")
+        [ -n "$a" ] && args+=("$a")
     done <<EOF
 $(jq -r --arg e "$which" '.entrypoints[$e][1:][]?' "$EXT_DEMO_JSON")
 EOF

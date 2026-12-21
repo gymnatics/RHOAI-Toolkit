@@ -73,6 +73,7 @@ gen_demo_yaml() {
         floatmin) rhoai='rhoai: {min: 3.10}' ;;
         min36) rhoai='rhoai: {min: "3.6", max_tested: "3.6", tested: ["3.6"]}' ;;
         noentry) deploy='deploy: [missing.sh, deploy]' ;;
+        noargs) deploy='deploy: [deploy.sh]' ;;
         trav1) deploy='deploy: [../x.sh, deploy]' ;;
         trav2) deploy='deploy: [/bin/sh, -c, "true"]' ;;
         secret) secrets='secrets_required: [{name: demo-token, env: DEMO_TEST_TOKEN}]' ;;
@@ -114,6 +115,7 @@ make_demo_repo() {
 {
     echo "cwd=$(pwd)"
     echo "args=$*"
+    echo "argc=$#"
     echo "DEMO_NAMESPACE=$DEMO_NAMESPACE"
     echo "DEMO_REF=$DEMO_REF"
     echo "DEMO_SHA=$DEMO_SHA"
@@ -159,6 +161,7 @@ make_demo_repo namemis namemis; M1="$SHA1"
 make_demo_repo floatmin floatmin; F1="$SHA1"
 make_demo_repo min36 min36;     R1="$SHA1"
 make_demo_repo secret secret;   S1="$SHA1"
+make_demo_repo noargs noargs;   A1="$SHA1"
 
 echo "== 1. --list with fixture registry"
 reset_state; write_conf "$(row good v0.1.0 "$G1")"
@@ -310,6 +313,12 @@ run_demo good --verify --rhoai-version 3.6
 expect "verify rc 0" "$RC" "$OUT"
 marker_has "args=verify"; expect "verify entrypoint used" $?
 oclog_has "apply"; [ $? -ne 0 ]; expect "verify writes no registration" $?
+
+echo "== 18b. entrypoint without extra args gets no empty argument"
+reset_state; write_conf "$(row noargs v0.1.0 "$A1")"
+run_demo noargs --rhoai-version 3.6
+expect "noargs rc 0" "$RC" "$OUT"
+marker_has "argc=0"; expect "noargs entrypoint receives zero args" $?
 
 echo "== 19. --cleanup uses the recorded commit"
 reset_state; write_conf "$(row good v0.2.0 "$G2")"
