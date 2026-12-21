@@ -29,6 +29,12 @@ The file ships with zero data rows. A bump is a reviewed PR that changes `TAG` a
 
 A row with a bad name, an empty URL or tag, a non-40-hex SHA, or a duplicate `NAME` makes the script fail before any network call.
 
+### Registered demos
+
+| Name | Tag | Commit | RHOAI | Description |
+|---|---|---|---|---|
+| openshell-sandbox | v0.1.0 | a9fd51a | RHOAI 3.6 | OpenShell sandbox contains a prompt-injected coding agent |
+
 ## CLI usage
 
 ```bash

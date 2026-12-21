@@ -80,6 +80,14 @@ Step 0 below is verified by `run-all.sh --phases platform,serving,maas` (storage
 - Row 3 (nemo-guardrails): the route root `/` returns 404 on 3.6 (401 on 3.5). This is expected. API paths (`/v1/...`) still return 401 without auth; toolkit-ops probes `/v1/rails/configs`.
 - The core run on 3.6.0 used 3 GPUs: one each for the shared MaaS model, the financial-loan workbench and the lmeval model.
 
+## 1b. External demos
+
+Per-version tests for external demos run from the toolkit's registry (`lib/external-demos.conf`); version bumps re-run `--verify` for every registered demo.
+
+| Demo | Repo / pin | Prereqs | Test | Last result | Clean |
+|---|---|---|---|---|---|
+| openshell-sandbox | github.com/gymnatics/openshell-sandbox-demo, pinned v0.1.0 in `lib/external-demos.conf` | RHOAI 3.6+; OCP 4.20+ amd64 OVN-K; RHBK operator with a Keycloak CR; MaaS model gpt-oss-20b with tool calling; Agent Sandbox Operator (installed by the demo) | `scripts/deploy-external-demo.sh openshell-sandbox`, then `scripts/deploy-external-demo.sh openshell-sandbox --verify` (24 checks, all must PASS) and `.claude/skills/toolkit-ops/checks/check-demos.sh --demo openshell-sandbox` (6 checks) | 2026-12-21 RHOAI 3.6.0 / OCP 4.22.25: 24/24 PASS via the toolkit runner | `scripts/deploy-external-demo.sh openshell-sandbox --cleanup` |
+
 ## 2. Skip rules
 - No GPU node: skip 6, 12, 18, 19, 20 and 21, plus the GPU-model parts of 0. Use `--model simulator` for MaaS.
 - No `NGC_API_KEY`: skip 18. Fewer than 3 GPUs: skip 20.
