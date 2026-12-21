@@ -215,6 +215,20 @@ expect "$WORK/demos.tsv" demo:n8n-demo deployed SKIP
 grep -q 'pipelines-definition .status.conditions\[?(@.type=="Ready")\].status=False (want True)' "$WORK/demos.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: DSPA jsonpath condition not parsed"; }
 expect "$WORK/demos.tsv" demo:maas-ratelimit-demo notebook:rate-limit-testing PASS
 
+# External demos: registration ConfigMap rows + TOOLKIT_OPS_EXTRA_SPECS dirs
+expect "$WORK/demos.tsv" demo:extdemo deploy:extdemo-app PASS
+mkdir -p "$WORK/extra"
+printf '# extra specs\nextra-demo | extdemo | exists | deploy/extdemo-app |\nopen-webui-demo | open-webui | exists | deploy/open-webui |\n' > "$WORK/extra/demo-specs.conf"
+TOOLKIT_OPS_EXTRA_SPECS="$WORK/extra:$WORK/nonexistent" run demos-extra check-demos.sh
+expect "$WORK/demos-extra.tsv" demo:extra-demo exists:deploy/extdemo-app PASS
+expect "$WORK/demos-extra.tsv" demo:open-webui-demo exists:deploy/open-webui PASS
+expect "$WORK/demos-extra.tsv" demo:extdemo deploy:extdemo-app PASS
+if awk -F'\t' '$1=="demo:open-webui-demo" && $2 ~ /^(route|probe):/' "$WORK/demos-extra.tsv" | grep -q .; then
+    fail=$((fail+1)); echo "  FAIL: extra spec did not replace the base rows of open-webui-demo"; else pass=$((pass+1)); fi
+if [ "$(bash "$C/check-demos.sh" --list | grep -c '^extdemo$')" = "1" ] && ! MOCK_OC_UNREACHABLE=1 bash "$C/check-demos.sh" --list | grep -q '^extdemo$' \
+   && MOCK_OC_UNREACHABLE=1 bash "$C/check-demos.sh" --list | grep -q '^open-webui-demo$'; then
+    pass=$((pass+1)); else fail=$((fail+1)); echo "  FAIL: check-demos.sh --list (registration present online, base list offline)"; fi
+
 run demos-explicit check-demos.sh --demo n8n-demo
 expect "$WORK/demos-explicit.tsv" demo:n8n-demo deploy:n8n FAIL
 

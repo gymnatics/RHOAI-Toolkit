@@ -13,6 +13,7 @@ Expected findings (asserted by run-tests.sh):
   - nb:maas-ratelimit-demo wb:rate-limit-testing-env-drift FAIL (MODEL_ID in ConfigMap, not in pod)
   - demo:open-webui-demo PASS; demo:n8n-demo SKIP (not deployed)
 """
+import hashlib
 import json
 import sys
 
@@ -165,6 +166,18 @@ R.append({"kind": "Pod", "metadata": meta("rate-limit-testing-0", "maas-ratelimi
 R.append({"kind": "ConfigMap", "metadata": meta("notebook-env", "maas-ratelimit-demo"),
           "data": {"NAMESPACE": "maas-ratelimit-demo", "MAAS_ENDPOINT": "maas.apps.mock.test", "MODEL_ID": "facebook/opt-125m",
                    "MODEL_NAME": "simulator", "MODEL_NAMESPACE": "maas-models", "MAAS_ROUTING": "path"}})
+
+# External demo registration (scripts/deploy-external-demo.sh writes this ConfigMap). The pinned
+# commit id is generated here so no 40-hex literal sits in the repo.
+EXT_SHA = hashlib.sha1(b"toolkit-ops-fixture-extdemo").hexdigest()
+R.append(ns("extdemo", **{"opendatahub.io/dashboard": "true"}))
+R.append(deploy("extdemo-app", "extdemo"))
+R.append({"kind": "ConfigMap",
+          "metadata": meta("external-demo-extdemo", "extdemo",
+                           labels={"app.kubernetes.io/managed-by": "rhoai-toolkit", "rhoai-toolkit.io/external-demo": "extdemo"}),
+          "data": {"repo": "https://example.invalid/extdemo.git", "tag": "v0.1.0", "sha": EXT_SHA, "pinned": "true",
+                   "demoVersion": "0.1.0", "rhoaiVersion": "3.5", "deployedAt": "2026-12-21T00:00:00Z", "namespaces": "extdemo",
+                   "demo-specs.conf": "extdemo | extdemo | deploy | extdemo-app |\n"}})
 
 # DRA GPU node (demo/dra-gpu-demo): no nvidia.com/gpu allocatable, gpu.nvidia.com ResourceSlice present
 R.append(dra_node("gpu-dra-0"))

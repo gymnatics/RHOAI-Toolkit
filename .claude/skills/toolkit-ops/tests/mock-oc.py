@@ -118,8 +118,11 @@ def cmd_get(args):
     kind = norm_kind(kind)
     objs = [o for o in RES if o["kind"].lower() == kind]
     if sel:
-        k_, _, v_ = sel.partition("=")
-        objs = [o for o in objs if o["metadata"].get("labels", {}).get(k_) == v_]
+        k_, eq_, v_ = sel.partition("=")
+        if eq_:
+            objs = [o for o in objs if o["metadata"].get("labels", {}).get(k_) == v_]
+        else:
+            objs = [o for o in objs if k_ in o["metadata"].get("labels", {})]
     if ns and not alln:
         objs = [o for o in objs if o["metadata"].get("namespace") in (ns, None)]
     if name:

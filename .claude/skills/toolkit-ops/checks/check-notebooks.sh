@@ -14,6 +14,8 @@
 #                   URL env vars reachable from inside the pod; MODEL_REGISTRY_URL also gets an
 #                   authenticated GET with the pod's ServiceAccount token (registry-auth: 200 PASS,
 #                   401/403 FAIL = missing RoleBinding, plain http:// = WARN legacy)
+#   specs         : checks/notebook-specs.conf + TOOLKIT_OPS_EXTRA_SPECS dirs + external demo
+#                   registration ConfigMaps (see lib.sh ops_spec_lines)
 #   --all-workbenches : also run the generic workbench checks on every Notebook CR in the cluster
 #
 # --execute (RUNS NOTEBOOK CODE in the pod: may call models, write to S3/MLflow/EvalHub):
@@ -23,7 +25,6 @@
 ################################################################################
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 ops_parse_common_flags "$@"
-SPEC="$_OPS_LIB_DIR/notebook-specs.conf"
 REPO_IN_POD="/opt/app-root/src/RHOAI-Toolkit"
 ONLY=""; ALL_WB=false; EXECUTE=false; FORCE=false; NB_FILTER=""; EXEC_TIMEOUT=900
 set -- "${OPS_ARGS[@]}"
@@ -159,7 +160,7 @@ except Exception as e:
 }
 
 spec_rows() {
-    grep -vE '^\s*(#|$)' "$SPEC" | awk -F'|' '{for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; print $1"|"$2"|"$3"|"$4"|"$5"|"$6"|"$7}'
+    ops_spec_lines notebook | awk -F'|' '{for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; print $1"|"$2"|"$3"|"$4"|"$5"|"$6"|"$7}'
 }
 
 URLS_DONE=" "
