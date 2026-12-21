@@ -5,7 +5,10 @@
 # Provides:
 #   create_workbench            — create Notebook CR + PVC if not exists
 #   wait_for_workbench          — wait for workbench pod to be Running
-#   clone_repo_in_workbench     — git clone into workbench via oc exec
+#   clone_repo_in_workbench     — git clone into workbench via oc exec.
+#                                 Optional 5th arg REF (tag, branch or SHA)
+#                                 checks the repo out detached at that ref
+#                                 instead of cloning the default branch.
 #   check_repo_freshness        — warn if cloned repo is behind remote
 #   ensure_workbench            — all-in-one: create + wait + clone + check
 #   clone_if_missing            — standalone: clone ONLY if pod is currently
@@ -168,11 +171,15 @@ wait_for_workbench() {
 
 # Clone a git repo into a workbench via oc exec. Skips if already cloned.
 # Args: $1=namespace $2=workbench_name $3=repo_url(optional) $4=target_dir(optional)
+#       $5=ref(optional): tag/branch/SHA. When set, the repo is fetched shallow at
+#          that ref and checked out detached (pinned). An existing repo is never
+#          reset; with a 40-hex ref its HEAD is compared and a mismatch is warned.
 clone_repo_in_workbench() {
     local ns="$1"
     local wb_name="$2"
     local repo_url="${3:-$DEFAULT_REPO_URL}"
     local target_dir="${4:-$DEFAULT_REPO_DIR}"
+    local ref="${5:-}"
     local pod_name="${wb_name}-0"
 
     # Require Running and not terminating. A pod being replaced (e.g. after a
@@ -198,14 +205,31 @@ clone_repo_in_workbench() {
 
     if [ "$exists" = "yes" ]; then
         print_info "Repo $target_dir already cloned in workbench $wb_name" 2>/dev/null || true
+        if printf '%s' "$ref" | grep -qE '^[0-9a-f]{40}$'; then
+            local head_sha
+            head_sha=$(oc exec "$pod_name" -c "$wb_name" -n "$ns" -- \
+                bash -c "git -C '${WORKBENCH_HOME}/${target_dir}' rev-parse HEAD" 2>/dev/null || true)
+            if [ "$head_sha" != "$ref" ]; then
+                print_warning "Repo $target_dir in $wb_name is at ${head_sha:-unknown}, expected pinned $ref (not reset)" 2>/dev/null || true
+            fi
+        fi
         return 0
     fi
 
-    print_step "Cloning $repo_url into workbench $wb_name..." 2>/dev/null || true
-    oc exec "$pod_name" -c "$wb_name" -n "$ns" -- \
-        bash -c "cd '${WORKBENCH_HOME}' && git clone -q '${repo_url}' '${target_dir}'" 2>&1 | tail -3 | sed 's/^/    /'
+    local clone_rc=0
+    if [ -n "$ref" ]; then
+        print_step "Fetching $repo_url @ $ref into workbench $wb_name..." 2>/dev/null || true
+        oc exec "$pod_name" -c "$wb_name" -n "$ns" -- \
+            bash -c "D='${WORKBENCH_HOME}/${target_dir}' && git init -q \"\$D\" && git -C \"\$D\" remote add origin '${repo_url}' && git -C \"\$D\" fetch -q --depth 1 origin '${ref}' && git -C \"\$D\" checkout -q --detach FETCH_HEAD" 2>&1 | tail -3 | sed 's/^/    /'
+        clone_rc=${PIPESTATUS[0]}
+    else
+        print_step "Cloning $repo_url into workbench $wb_name..." 2>/dev/null || true
+        oc exec "$pod_name" -c "$wb_name" -n "$ns" -- \
+            bash -c "cd '${WORKBENCH_HOME}' && git clone -q '${repo_url}' '${target_dir}'" 2>&1 | tail -3 | sed 's/^/    /'
+        clone_rc=${PIPESTATUS[0]}
+    fi
 
-    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+    if [ "$clone_rc" -eq 0 ]; then
         print_success "Repo cloned into $wb_name:${WORKBENCH_HOME}/${target_dir}" 2>/dev/null || true
     else
         print_warning "Git clone failed — clone manually in the workbench terminal" 2>/dev/null || true
@@ -220,6 +244,7 @@ clone_repo_in_workbench() {
 # wait_for_workbench call ran earlier in the same script. Safe to call even
 # if the workbench doesn't exist yet or is already cloned (no-ops cleanly).
 # Args: $1=namespace $2=workbench_name $3=repo_url(optional) $4=target_dir(optional)
+#       $5=ref(optional, pinned detached checkout; see clone_repo_in_workbench)
 # Returns: 0 if cloned, already-cloned, or pod not Running/terminating (not an
 #          error, info message printed); 1 only if the clone itself failed
 clone_if_missing() {
@@ -227,6 +252,7 @@ clone_if_missing() {
     local wb_name="$2"
     local repo_url="${3:-$DEFAULT_REPO_URL}"
     local target_dir="${4:-$DEFAULT_REPO_DIR}"
+    local ref="${5:-}"
     local pod_name="${wb_name}-0"
 
     local pod_state
@@ -236,12 +262,13 @@ clone_if_missing() {
         return 0
     fi
 
-    clone_repo_in_workbench "$ns" "$wb_name" "$repo_url" "$target_dir" || return 1
+    clone_repo_in_workbench "$ns" "$wb_name" "$repo_url" "$target_dir" "$ref" || return 1
     check_repo_freshness "$ns" "$wb_name" "$target_dir" || true
     return 0
 }
 
 # Check if the cloned repo is behind the remote and print a warning.
+# Returns 0 without checking when HEAD is detached (pinned checkout).
 # Args: $1=namespace $2=workbench_name $3=target_dir(optional)
 check_repo_freshness() {
     local ns="$1"
@@ -256,6 +283,7 @@ check_repo_freshness() {
     local behind
     behind=$(oc exec "$pod_name" -c "$wb_name" -n "$ns" -- \
         bash -c "cd '${WORKBENCH_HOME}/${target_dir}' 2>/dev/null && \
+                 git symbolic-ref -q HEAD >/dev/null 2>&1 && \
                  git fetch --quiet 2>/dev/null && \
                  git rev-list --count HEAD..origin/main 2>/dev/null" 2>/dev/null || echo "0")
 
