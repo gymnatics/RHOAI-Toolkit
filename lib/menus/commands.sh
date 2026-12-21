@@ -35,6 +35,8 @@ show_commands_help() {
     echo "  deploy demo pipeline          AI Pipeline Demo"
     echo "  deploy demo financial-loan    Financial Loan Demo"
     echo "  deploy demo autorag           AutoRAG Demo (TP)"
+    echo "  deploy demo external --list   Pinned demos hosted in their own repos"
+    echo "  deploy demo <external-name>   Deploy a registered external demo (see lib/external-demos.conf)"
     echo ""
     echo -e "${MAGENTA}MaaS & Services:${NC}"
     echo "  setup maas                    Setup MaaS (version-aware)"
@@ -308,16 +310,24 @@ route_demo_command() {
         lightspeed)
             bash "$_COMMANDS_DIR/demo/lightspeed-demo/deploy.sh" deploy
             ;;
+        external)
+            exec "$_COMMANDS_DIR/scripts/deploy-external-demo.sh" "$@"
+            ;;
         "")
             print_error "Demo name required"
             echo "Available: environment, banking, webui, llamastack, guidellm, guardrails,"
-            echo "           n8n, lmeval, maas-ratelimit, pipeline, financial-loan, autorag"
+            echo "           n8n, lmeval, maas-ratelimit, pipeline, financial-loan, autorag, external"
             return 1
             ;;
         *)
+            # Registered external demo (lib/external-demos.conf); in-repo arms above keep precedence
+            if printf '%s' "$demo_name" | grep -Eq '^[a-z0-9-]+$' && \
+               grep -q "^${demo_name}|" "${EXTERNAL_DEMOS_CONF:-$_COMMANDS_DIR/lib/external-demos.conf}" 2>/dev/null; then
+                exec "$_COMMANDS_DIR/scripts/deploy-external-demo.sh" "$demo_name" "$@"
+            fi
             print_error "Unknown demo: $demo_name"
             echo "Available: environment, banking, webui, llamastack, guidellm, guardrails,"
-            echo "           n8n, lmeval, maas-ratelimit, pipeline, financial-loan, autorag"
+            echo "           n8n, lmeval, maas-ratelimit, pipeline, financial-loan, autorag, external"
             return 1
             ;;
     esac

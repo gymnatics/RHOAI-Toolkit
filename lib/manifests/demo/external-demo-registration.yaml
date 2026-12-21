@@ -1,0 +1,14 @@
+# Registration record for an externally hosted demo deployed by
+# scripts/deploy-external-demo.sh. Data keys (repo, tag, sha, pinned,
+# demoVersion, rhoaiVersion, deployedAt, namespaces, optional
+# demo-specs.conf / notebook-specs.conf) are added by the script via yq.
+# Envsubst vars: EXT_DEMO_NAME, EXT_DEMO_NAMESPACE
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: external-demo-${EXT_DEMO_NAME}
+  namespace: ${EXT_DEMO_NAMESPACE}
+  labels:
+    app.kubernetes.io/managed-by: rhoai-toolkit
+    rhoai-toolkit.io/external-demo: ${EXT_DEMO_NAME}
+data: {}
