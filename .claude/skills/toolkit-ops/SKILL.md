@@ -63,8 +63,22 @@ All check scripts accept `--json`, `--quiet`, `--timeout N`. Results accumulate 
 | `check-platform.sh` | operator Subscriptions/CSVs/channels (fast-3.x, RHCL 1.4.x, Kueue 1.3), InstallPlans, lifecycle, DSCI, DSC phase/ReconcileComplete/upgrade gates, every component vs `datasciencecluster-v3-3X.yaml`, MCP LCO vs OCP, Kueue/JobSet rules, unhealthy pods, dashboard flags (DP warnings, removed flags, drift vs patch manifest), dashboard URL, Gateways, HardwareProfiles (GPU toleration, Kueue namespaces), S3 backends |
 | `check-serving.sh [-n ns] [--probe]` | InferenceService / LLMInferenceService Ready, pods, hardware-profile annotations, `/v1/models` via API service proxy |
 | `check-maas.sh [--no-diagnose]` | DSC field + conditions, CRDs, maas-api, DB secret, tenant, gateway (+hostname), Kuadrant, Authorino TLS, MaaSModelRefs, auth enforced on `/v1/models`, plus `diagnose-maas.sh --json` |
-| `check-demos.sh [--demo X] [--list]` | per-demo resources from `checks/demo-specs.conf`. Undeployed demos are SKIP, unless requested with `--demo`, then FAIL |
-| `check-notebooks.sh` | workbench Ready/stopped/image tag/repo clone/env drift/MLflow env, then per notebook from `checks/notebook-specs.conf`: file present, env vars, URLs reachable from the pod, imports, run class. `--execute` runs notebooks with `jupyter nbconvert` into `/tmp/toolkit-ops/` in the pod; `--force` also runs long/needs-data notebooks |
+| `check-demos.sh [--demo X] [--list]` | per-demo resources from `checks/demo-specs.conf`, plus extra spec sources (see "Extra spec sources"). Undeployed demos are SKIP, unless requested with `--demo`, then FAIL |
+| `check-notebooks.sh` | workbench Ready/stopped/image tag/repo clone/env drift/MLflow env, then per notebook from `checks/notebook-specs.conf` (and the extra spec sources): file present, env vars, URLs reachable from the pod, imports, run class. External demos with a pinned repo also get `wb:<wb>-repo-pin`. `--execute` runs notebooks with `jupyter nbconvert --execute --allow-errors` into `/tmp/toolkit-ops/` in the pod and FAILs when any cell raised (`ERRCELLS>0`); `--force` also runs long/needs-data notebooks |
+
+### Extra spec sources (external demos)
+
+`check-demos.sh` and `check-notebooks.sh` read demo and notebook rows from three places (`ops_spec_lines` in `checks/lib.sh`), in this order:
+
+1. `checks/demo-specs.conf` / `checks/notebook-specs.conf` (in-repo demos).
+2. Each directory in `TOOLKIT_OPS_EXTRA_SPECS` (colon-separated list, e.g. `TOOLKIT_OPS_EXTRA_SPECS=/path/a:/path/b`) that contains `demo-specs.conf` or `notebook-specs.conf`.
+3. Registration ConfigMaps labelled `rhoai-toolkit.io/external-demo` (written by `scripts/deploy-external-demo.sh`; data keys `demo-specs.conf` / `notebook-specs.conf`). Read-only `oc get configmap -A -l rhoai-toolkit.io/external-demo`; nothing is added when no cluster answers.
+
+Override rule: a later source wins by demo name (first column). If a demo name appears in a later source, all rows for that name are dropped from every earlier source, so a migrated demo is not checked twice. `check-demos.sh --list` includes these sources.
+
+`notebook-specs.conf` has an optional 8th column `repo_dir`: the directory under `/opt/app-root/src` holding the repo. Empty means `RHOAI-Toolkit`. Per workbench the checks run once per `(workbench, repo_dir)`. When the row's `repo_dir` is not `RHOAI-Toolkit` and a registration ConfigMap exists for that demo, `wb:<wb>-repo-pin` compares the pod's `git rev-parse HEAD` with the registration's `sha`: PASS `Repo <dir> at pinned commit <sha12>`, FAIL `pod at <sha12>, pinned <sha12>`.
+
+`--execute` counts error cells (`ERRCELLS`) in the executed copy `/tmp/toolkit-ops/<notebook>.out.ipynb`. FAIL if nbconvert exits non-zero or any cell raised (the message names that path in the pod; the hint shows the `oc exec ... cat ... | jq` command to list the errors). WARN if the cells could not be counted.
 | `run-all.sh [--phases ...] [--demo X] [--report F]` | all phases in order; stops if the cluster is unreachable |
 
 ## Operate: install from scratch with a check after each step
@@ -151,7 +165,9 @@ Details and file:line in `reference/demo-checks.md` ("Defects found"):
 ## Maintaining this skill
 
 - New/changed demo: edit `checks/demo-specs.conf` (and `notebook-specs.conf`), then update
-  `reference/demo-checks.md`.
+  `reference/demo-checks.md`. An external demo (own repo, `docs/guides/EXTERNAL-DEMOS.md`) ships
+  `toolkit-ops/demo-specs.conf` / `notebook-specs.conf` in its repo instead; they reach the checks through its
+  registration ConfigMap.
 - New RHOAI version: re-verify `reference/expected-state.md` with rhoai-knowledge, add the
   `datasciencecluster-v3-3X.yaml` case in `check-platform.sh`, and extend the version gates.
   `/rhoai-version-bump` plans these edits (Phase 2) and calls these checks for its Phases 5–8: `check-infra.sh`
