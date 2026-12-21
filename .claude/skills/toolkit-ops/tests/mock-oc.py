@@ -150,6 +150,8 @@ def cmd_exec(args):
     if ex is None: return 1
     prog = cmd[0]
     if prog == "env": print(ex.get("env", "")); return 0
+    if prog == "git" and "rev-parse" in cmd:
+        print(ex.get("head_sha", "")); return 0 if ex.get("head_sha") else 128
     if prog == "git": print(ex.get("git", "")); return 0 if ex.get("git") else 128
     if prog == "test": return 1 if any(cmd[-1].endswith(f) for f in ex.get("missing_files", [])) else 0
     if prog == "python3":

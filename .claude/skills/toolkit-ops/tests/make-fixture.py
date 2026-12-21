@@ -177,7 +177,14 @@ R.append({"kind": "ConfigMap",
                            labels={"app.kubernetes.io/managed-by": "rhoai-toolkit", "rhoai-toolkit.io/external-demo": "extdemo"}),
           "data": {"repo": "https://example.invalid/extdemo.git", "tag": "v0.1.0", "sha": EXT_SHA, "pinned": "true",
                    "demoVersion": "0.1.0", "rhoaiVersion": "3.5", "deployedAt": "2026-12-21T00:00:00Z", "namespaces": "extdemo",
-                   "demo-specs.conf": "extdemo | extdemo | deploy | extdemo-app |\n"}})
+                   "demo-specs.conf": "extdemo | extdemo | deploy | extdemo-app |\n",
+                   "notebook-specs.conf": "extdemo | extdemo | extwb | notebooks/ok.ipynb | NAMESPACE | | safe | extdemo-repo\n"
+                                          "extdemo | extdemo | extwb-bad | notebooks/bad.ipynb | NAMESPACE | | safe | extdemo-repo\n"}})
+for _wb in ("extwb", "extwb-bad"):
+    R.append({"kind": "Notebook", "metadata": meta(_wb, "extdemo"),
+              "spec": {"template": {"spec": {"containers": [{"image": "x/pytorch:2025.2"}]}}}})
+    R.append({"kind": "Pod", "metadata": meta(_wb + "-0", "extdemo"), "status": {"phase": "Running", "conditions": [cond("Ready")]}})
+R.append({"kind": "ConfigMap", "metadata": meta("notebook-env", "extdemo"), "data": {"NAMESPACE": "extdemo"}})
 
 # DRA GPU node (demo/dra-gpu-demo): no nvidia.com/gpu allocatable, gpu.nvidia.com ResourceSlice present
 R.append(dra_node("gpu-dra-0"))
@@ -273,6 +280,10 @@ fixture = {
         "git": "4de6f4a 2026-10-20", "exec_rc": 0},
         "feast-demo/feast-banking-7d9f-abcde": {"feast_perms": "perms=toolkit rows=120"}},
 }
+# external demo workbenches: extwb is at the pinned commit, extwb-bad is not
+fixture["exec"]["extdemo/extwb-0"] = {"env": "NAMESPACE=extdemo", "git": "4de6f4a 2026-12-01", "head_sha": EXT_SHA}
+fixture["exec"]["extdemo/extwb-bad-0"] = {"env": "NAMESPACE=extdemo", "git": "4de6f4a 2026-12-01",
+                                          "head_sha": hashlib.sha1(b"toolkit-ops-fixture-other").hexdigest()}
 _out = [a for i, a in enumerate(sys.argv[1:], 1) if a != "--version" and sys.argv[i - 1] != "--version"]
 json.dump(fixture, open(_out[0] if _out else "fixture-35.json", "w"), indent=1)
 print(f"{len(R)} resources")

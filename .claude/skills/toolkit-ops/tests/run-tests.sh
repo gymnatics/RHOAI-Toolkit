@@ -257,6 +257,14 @@ expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo url:MAAS_ENDPOINT PASS
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo maas-ratelimit-test-exec INFO
 expect "$WORK/notebooks.tsv" nb:maas-ratelimit-demo maas-traffic-generator-exec INFO
 
+# External demo workbenches: pod HEAD must equal the registered pinned commit
+run notebooks-ext check-notebooks.sh --demo extdemo
+expect "$WORK/notebooks-ext.tsv" nb:extdemo wb:extwb-repo PASS
+expect "$WORK/notebooks-ext.tsv" nb:extdemo wb:extwb-repo-pin PASS
+expect "$WORK/notebooks-ext.tsv" nb:extdemo wb:extwb-bad-repo-pin FAIL
+expect "$WORK/notebooks-ext.tsv" nb:extdemo ok-env PASS
+grep -qE 'pod at [0-9a-f]{12}, pinned [0-9a-f]{12}' "$WORK/notebooks-ext.tsv" && pass=$((pass+1)) || { fail=$((fail+1)); echo "  FAIL: repo-pin FAIL message missing pod/pinned commits"; }
+
 # financial-loan workbench: Model Registry over HTTPS 8443 with ServiceAccount token (RHOAI 3.5)
 python3 -I - "$WORK/fixture.json" "$WORK/fixture-fl.json" <<'PY'
 import json, sys

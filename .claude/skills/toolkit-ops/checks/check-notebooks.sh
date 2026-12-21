@@ -25,7 +25,8 @@
 ################################################################################
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 ops_parse_common_flags "$@"
-REPO_IN_POD="/opt/app-root/src/RHOAI-Toolkit"
+WB_HOME="/opt/app-root/src"
+DEFAULT_REPO_DIR="RHOAI-Toolkit"   # row field 8 (repo_dir) overrides it per notebook
 ONLY=""; ALL_WB=false; EXECUTE=false; FORCE=false; NB_FILTER=""; EXEC_TIMEOUT=900
 set -- "${OPS_ARGS[@]}"
 while [[ $# -gt 0 ]]; do
@@ -48,9 +49,15 @@ wx() { local ns="$1" wb="$2"; shift 2; timeout_cmd "${WX_TIMEOUT:-$OPS_TIMEOUT}"
 
 # bash 3.2 compatible caches (macOS /bin/bash): per-workbench state in a temp dir
 WB_CACHE="$(mktemp -d "${TMPDIR:-/tmp}/toolkit-ops-wb.XXXXXX")"
-wbkey() { echo "$1__$2" | tr '/' '_'; }
-check_workbench() {  # ns wb area
-    local ns="$1" wb="$2" area="$3" key; key="$(wbkey "$1" "$2")"
+wbkey() { echo "$1__$2__$3" | tr '/' '_'; }   # ns wb repo_dir
+# External demo registrations: "<demo> <pinned sha>" per line (read-only; empty when none)
+k get configmap -A -l rhoai-toolkit.io/external-demo -o json \
+    | jq -r '.items[]? | "\(.metadata.labels["rhoai-toolkit.io/external-demo"]) \(.data.sha // "")"' > "$WB_CACHE/registrations" 2>/dev/null
+reg_sha() { awk -v d="$1" '$1==d {print $2; exit}' "$WB_CACHE/registrations" 2>/dev/null; }
+check_workbench() {  # ns wb area [repo_dir [pinned_sha]]
+    local ns="$1" wb="$2" area="$3" rdir="${4:-$DEFAULT_REPO_DIR}" pin="${5:-}"
+    local key; key="$(wbkey "$ns" "$wb" "$rdir")"
+    local repo_in_pod="$WB_HOME/$rdir"
     [ -f "$WB_CACHE/$key.ok" ] && return "$(cat "$WB_CACHE/$key.ok")"
     local nb; nb="$(k get notebooks.kubeflow.org "$wb" -n "$ns" -o json)"
     if [ -z "$nb" ]; then
@@ -81,12 +88,27 @@ check_workbench() {  # ns wb area
         record "$area" "wb:$wb-hwprofile" INFO "No hardware-profile annotation on the Notebook"
 
     # Repo clone
-    local commit; commit="$(wx "$ns" "$wb" git -C "$REPO_IN_POD" log -1 --format='%h %cs')"
+    local commit; commit="$(wx "$ns" "$wb" git -C "$repo_in_pod" log -1 --format='%h %cs')"
     if [ -n "$commit" ]; then
-        local local_head; local_head="$(git -C "$OPS_ROOT_DIR" rev-parse --short HEAD 2>/dev/null)"
-        record "$area" "wb:$wb-repo" PASS "Toolkit cloned at $commit (local checkout $local_head; pod tracks GitHub main, not local edits)"
+        if [ "$rdir" = "$DEFAULT_REPO_DIR" ]; then
+            local local_head; local_head="$(git -C "$OPS_ROOT_DIR" rev-parse --short HEAD 2>/dev/null)"
+            record "$area" "wb:$wb-repo" PASS "Toolkit cloned at $commit (local checkout $local_head; pod tracks GitHub main, not local edits)"
+        else
+            record "$area" "wb:$wb-repo" PASS "Repo $rdir cloned at $commit"
+        fi
+    elif [ "$rdir" = "$DEFAULT_REPO_DIR" ]; then
+        record "$area" "wb:$wb-repo" FAIL "Toolkit repo not cloned at $repo_in_pod" "scripts/clone-toolkit-in-workbenches.sh -n $ns"
     else
-        record "$area" "wb:$wb-repo" FAIL "Toolkit repo not cloned at $REPO_IN_POD" "scripts/clone-toolkit-in-workbenches.sh -n $ns"
+        record "$area" "wb:$wb-repo" FAIL "Repo $rdir not cloned at $repo_in_pod" "Re-run the demo deploy (clone_repo_in_workbench with its pinned ref)"
+    fi
+    # Pinned external demo: the pod checkout must be at the registered commit
+    if [ -n "$pin" ] && [ -n "$commit" ]; then
+        local head; head="$(wx "$ns" "$wb" git -C "$repo_in_pod" rev-parse HEAD)"
+        if [ "$head" = "$pin" ]; then
+            record "$area" "wb:$wb-repo-pin" PASS "Repo $rdir at pinned commit ${pin:0:12}"
+        else
+            record "$area" "wb:$wb-repo-pin" FAIL "pod at ${head:0:12}, pinned ${pin:0:12}" "Re-run the demo deploy to re-fetch the pinned ref, or delete $repo_in_pod in the pod and re-run"
+        fi
     fi
 
     # Env drift: ConfigMap keys missing from the live pod env
@@ -160,24 +182,26 @@ except Exception as e:
 }
 
 spec_rows() {
-    ops_spec_lines notebook | awk -F'|' '{for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; print $1"|"$2"|"$3"|"$4"|"$5"|"$6"|"$7}'
+    ops_spec_lines notebook | awk -F'|' '{for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; print $1"|"$2"|"$3"|"$4"|"$5"|"$6"|"$7"|"$8}'
 }
 
 URLS_DONE=" "
-while IFS='|' read -r demo ns wb nbpath envs imports class; do
+while IFS='|' read -r demo ns wb nbpath envs imports class rdir; do
     [ -n "$ONLY" ] && [[ "$ONLY" != *",$demo,"* ]] && continue
     [ -n "$NB_FILTER" ] && [[ "$nbpath" != *"$NB_FILTER"* ]] && continue
     [[ "$ns" == *'$'* ]] && ns="$(eval "printf '%s' \"$ns\"")"
     area="nb:$demo"; nbname="$(basename "$nbpath" .ipynb)"
+    rdir="${rdir:-$DEFAULT_REPO_DIR}"; repo_in_pod="$WB_HOME/$rdir"
+    pin=""; [ "$rdir" != "$DEFAULT_REPO_DIR" ] && pin="$(reg_sha "$demo")"
     if ! k get namespace "$ns" >/dev/null; then
         [ -n "$ONLY" ] && record "$area" "$nbname" FAIL "namespace $ns missing (demo not deployed)" || record "$area" "$nbname" SKIP "demo not deployed"
         continue
     fi
-    check_workbench "$ns" "$wb" "$area" || { record "$area" "$nbname" SKIP "workbench not usable"; continue; }
-    pod_env="$(cat "$WB_CACHE/$(wbkey "$ns" "$wb").env" 2>/dev/null)"
+    check_workbench "$ns" "$wb" "$area" "$rdir" "$pin" || { record "$area" "$nbname" SKIP "workbench not usable"; continue; }
+    pod_env="$(cat "$WB_CACHE/$(wbkey "$ns" "$wb" "$rdir").env" 2>/dev/null)"
 
-    if ! wx "$ns" "$wb" test -f "$REPO_IN_POD/$nbpath"; then
-        record "$area" "$nbname" FAIL "$nbpath not found in pod" "Repo clone stale/missing: scripts/clone-toolkit-in-workbenches.sh -n $ns"
+    if ! wx "$ns" "$wb" test -f "$repo_in_pod/$nbpath"; then
+        record "$area" "$nbname" FAIL "$nbpath not found in pod" "Repo clone stale/missing: scripts/clone-toolkit-in-workbenches.sh -n $ns (external demo: re-run its deploy)"
         continue
     fi
 
@@ -225,7 +249,7 @@ while IFS='|' read -r demo ns wb nbpath envs imports class; do
         broken) record "$area" "$nbname-exec" WARN "Known defect, not run: $reason" "See reference/demo-checks.md gaps; fix the notebook or deploy.sh" ;;
     esac
     if $EXECUTE && $run; then
-        out="$(WX_TIMEOUT=$((EXEC_TIMEOUT + 60)) wx "$ns" "$wb" bash -c "mkdir -p /tmp/toolkit-ops && cd $REPO_IN_POD/$(dirname "$nbpath") && jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=$EXEC_TIMEOUT --output-dir /tmp/toolkit-ops --output $nbname.out $REPO_IN_POD/$nbpath 2>&1; echo EXIT=\$?")"
+        out="$(WX_TIMEOUT=$((EXEC_TIMEOUT + 60)) wx "$ns" "$wb" bash -c "mkdir -p /tmp/toolkit-ops && cd $repo_in_pod/$(dirname "$nbpath") && jupyter nbconvert --to notebook --execute --ExecutePreprocessor.timeout=$EXEC_TIMEOUT --output-dir /tmp/toolkit-ops --output $nbname.out $repo_in_pod/$nbpath 2>&1; echo EXIT=\$?")"
         rc="$(echo "$out" | sed -n 's/^EXIT=//p' | tail -1)"
         if [ "$rc" = "0" ]; then
             record "$area" "$nbname-exec" PASS "Executed headless OK (output /tmp/toolkit-ops/$nbname.out.ipynb in pod)"
